@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.core.ids import make_class_id, make_file_id, make_func_id, make_repo_id
+from app.core.store import build_call_graph
 from app.graph.neo4j_client import Neo4jClient
 from app.parser.models import ParsedRepository
 
@@ -76,7 +78,9 @@ MERGE (child)-[:INHERITS]->(parent)
 UNWIND_CALLS = """
 UNWIND $batch AS row
 MATCH (caller:Function {id: row.caller_id})
-MATCH (target:Function {name: row.callee_name, repo_id: row.repo_id})
+MATCH (target:Function {repo_id: row.repo_id})
+WHERE (row.callee_id IS NOT NULL AND target.id = row.callee_id)
+   OR (row.callee_id IS NULL AND target.name = row.callee_name)
 MERGE (caller)-[:CALLS]->(target)
 """
 
@@ -95,17 +99,18 @@ class GraphIngester:
 
         Returns ingestion statistics.
         """
-        r_id = repo_id or f"repo:{parsed_repo.repo_name}"
+        r_id = repo_id or make_repo_id(parsed_repo.repo_name)
+        _, forward_calls, _ = build_call_graph(r_id, parsed_repo)
 
-        # 1. Compile batches
         files_batch: list[dict[str, Any]] = []
         classes_batch: list[dict[str, Any]] = []
         functions_batch: list[dict[str, Any]] = []
         inherits_batch: list[dict[str, Any]] = []
         calls_batch: list[dict[str, Any]] = []
+        seen_calls: set[tuple[str, str | None, str]] = set()
 
         for f in parsed_repo.files:
-            file_node_id = f"file:{r_id}:{f.file_path}"
+            file_node_id = make_file_id(r_id, f.file_path)
             files_batch.append(
                 {
                     "id": file_node_id,
@@ -117,9 +122,8 @@ class GraphIngester:
                 }
             )
 
-            # Classes
             for c in f.classes:
-                class_node_id = f"class:{r_id}:{f.file_path}:{c.name}"
+                class_node_id = make_class_id(r_id, f.file_path, c.name)
                 classes_batch.append(
                     {
                         "id": class_node_id,
@@ -143,29 +147,36 @@ class GraphIngester:
                         }
                     )
 
-                # Methods
                 for m in c.methods:
-                    method_id = f"func:{r_id}:{f.file_path}:{c.name}:{m.name}"
+                    method_id = make_func_id(r_id, f.file_path, c.name, m.name)
                     functions_batch.append(
                         self._func_to_row(
                             m, method_id, file_node_id, f.file_path, r_id, class_node_id
                         )
                     )
-                    for callee in m.calls:
-                        calls_batch.append(
-                            {"caller_id": method_id, "callee_name": callee, "repo_id": r_id}
-                        )
+                    self._append_calls(
+                        caller_id=method_id,
+                        raw_calls=m.calls,
+                        resolved_ids=forward_calls.get(method_id, []),
+                        repo_id=r_id,
+                        calls_batch=calls_batch,
+                        seen_calls=seen_calls,
+                    )
 
-            # Top-level Functions
             for fn in f.functions:
-                fn_id = f"func:{r_id}:{f.file_path}:global:{fn.name}"
+                fn_id = make_func_id(r_id, f.file_path, None, fn.name)
                 functions_batch.append(
                     self._func_to_row(fn, fn_id, file_node_id, f.file_path, r_id, None)
                 )
-                for callee in fn.calls:
-                    calls_batch.append({"caller_id": fn_id, "callee_name": callee, "repo_id": r_id})
+                self._append_calls(
+                    caller_id=fn_id,
+                    raw_calls=fn.calls,
+                    resolved_ids=forward_calls.get(fn_id, []),
+                    repo_id=r_id,
+                    calls_batch=calls_batch,
+                    seen_calls=seen_calls,
+                )
 
-        # 2. Execute batched transactions
         repo_data = {
             "id": r_id,
             "name": parsed_repo.repo_name,
@@ -195,6 +206,44 @@ class GraphIngester:
             "calls": len(calls_batch),
             "inherits": len(inherits_batch),
         }
+
+    @staticmethod
+    def _append_calls(
+        *,
+        caller_id: str,
+        raw_calls: list[str],
+        resolved_ids: list[str],
+        repo_id: str,
+        calls_batch: list[dict[str, Any]],
+        seen_calls: set[tuple[str, str | None, str]],
+    ) -> None:
+        resolved_names = {tid.rsplit(":", 1)[-1] for tid in resolved_ids}
+        for tid in resolved_ids:
+            callee_name = tid.rsplit(":", 1)[-1]
+            key = (caller_id, tid, callee_name)
+            if key not in seen_calls:
+                seen_calls.add(key)
+                calls_batch.append(
+                    {
+                        "caller_id": caller_id,
+                        "callee_id": tid,
+                        "callee_name": callee_name,
+                        "repo_id": repo_id,
+                    }
+                )
+        for callee in raw_calls:
+            if callee not in resolved_names:
+                key = (caller_id, None, callee)
+                if key not in seen_calls:
+                    seen_calls.add(key)
+                    calls_batch.append(
+                        {
+                            "caller_id": caller_id,
+                            "callee_id": None,
+                            "callee_name": callee,
+                            "repo_id": repo_id,
+                        }
+                    )
 
     @staticmethod
     def _func_to_row(

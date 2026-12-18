@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import socket
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 from neo4j import Driver, GraphDatabase
 
@@ -18,10 +20,12 @@ class Neo4jClient:
         user: Optional[str] = None,
         password: Optional[str] = None,
         database: Optional[str] = None,
+        connection_timeout: float = 1.5,
     ) -> None:
         self.uri = uri or settings.neo4j_uri
         self.auth = (user or settings.neo4j_user, password or settings.neo4j_password)
         self.database = database or settings.neo4j_database
+        self.connection_timeout = connection_timeout
         self._driver: Optional[Driver] = None
 
     @property
@@ -32,6 +36,7 @@ class Neo4jClient:
                 self.uri,
                 auth=self.auth,
                 max_connection_lifetime=3600,
+                connection_timeout=self.connection_timeout,
             )
         return self._driver
 
@@ -59,8 +64,23 @@ class Neo4jClient:
                 lambda tx: [record.data() for record in tx.run(query, parameters or {})]
             )
 
+    def _tcp_reachable(self, timeout: float = 0.4) -> bool:
+        """Fast TCP socket probe so offline checks do not wait on driver retries."""
+        parsed = urlparse(self.uri)
+        host = parsed.hostname
+        port = parsed.port or 7687
+        if not host:
+            return False
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
     def ping(self) -> bool:
         """Returns True if Neo4j is reachable and responding."""
+        if not self._tcp_reachable():
+            return False
         try:
             self.driver.verify_connectivity()
             return True
