@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api.repositories import router as repositories_router
+from app.core.config import settings
 from app.graph.neo4j_client import Neo4jClient
 from app.llm.vllm_client import VLLMClient
 
@@ -19,10 +20,9 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Enable CORS for frontend development
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -34,14 +34,17 @@ app.include_router(repositories_router)
 @app.get("/health")
 def health_check() -> dict[str, str]:
     """Basic service health check."""
-    return {"status": "ok", "service": "RepoLens API"}
+    return {"status": "ok", "service": "RepoLens API", "version": "1.0.0"}
 
 
 @app.get("/health/neo4j")
 def neo4j_health() -> dict[str, Any]:
     """Checks Neo4j database connectivity."""
     client = Neo4jClient()
-    alive = client.ping()
+    try:
+        alive = client.ping()
+    finally:
+        client.close()
     return {"status": "ok" if alive else "offline", "connected": alive}
 
 
