@@ -10,16 +10,23 @@ import {
   RefreshCw,
   AlertCircle,
   FolderGit2,
+  Trash2,
+  Search,
+  MessageSquare,
+  Plus,
+  ExternalLink,
 } from "lucide-react";
-import { Repository } from "../types";
-import { ingestRepository } from "../services/api";
+import { Repository, SearchResult } from "../types";
+import { deleteRepository, ingestRepository, searchCode } from "../services/api";
 
 interface DashboardProps {
   activeRepo: Repository | null;
   repositories: Repository[];
   onSelectRepo: (repo: Repository) => void;
   onRefreshRepos: () => Promise<void>;
+  onOpenRegister: () => void;
   onNavigateToTab: (tab: "explorer" | "graph" | "chat" | "impact") => void;
+  onNavigateToFile: (filePath: string, startLine?: number, endLine?: number) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -27,16 +34,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
   repositories,
   onSelectRepo,
   onRefreshRepos,
+  onOpenRegister,
   onNavigateToTab,
+  onNavigateToFile,
 }) => {
   const [ingesting, setIngesting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [ingestStats, setIngestStats] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
 
   const handleIngest = async () => {
     if (!activeRepo) return;
     setIngesting(true);
     setError(null);
+    setIngestStats(null);
     try {
       const res = await ingestRepository(activeRepo.id);
       setIngestStats(res.stats);
@@ -48,27 +63,69 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   };
 
+  const handleDelete = async (repoId: string) => {
+    setDeleting(true);
+    setError(null);
+    try {
+      await deleteRepository(repoId);
+      setIngestStats(null);
+      setSearchResults(null);
+      await onRefreshRepos();
+    } catch (err: any) {
+      setError(err.message || "Failed to delete repository");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRepo || !searchQuery.trim()) return;
+    setSearching(true);
+    setError(null);
+    try {
+      const results = await searchCode(activeRepo.id, searchQuery.trim(), 6);
+      setSearchResults(results);
+    } catch (err: any) {
+      setError(err.message || "Hybrid search failed");
+    } finally {
+      setSearching(false);
+    }
+  };
+
   if (!activeRepo) {
     return (
-      <div className="p-12 text-center max-w-lg mx-auto">
-        <FolderOpen className="h-12 w-12 text-slate-600 mx-auto mb-4" />
-        <h2 className="text-lg font-bold text-slate-200">No Repository Selected</h2>
-        <p className="text-xs text-slate-400 mt-1 mb-6">
-          Register or select a local Python repository to inspect code structure and knowledge graphs.
+      <div className="p-12 text-center max-w-lg mx-auto mt-10 glass-panel rounded-2xl">
+        <FolderOpen className="h-12 w-12 text-indigo-400 mx-auto mb-4" />
+        <h2 className="text-lg font-bold text-slate-100">Welcome to RepoLens</h2>
+        <p className="text-xs text-slate-400 mt-2 mb-6 leading-relaxed">
+          Register a Python repository from a local path, Git URL, or .zip archive to inspect its AST, explore the interactive dependency graph, run blast-radius impact analysis, and ask grounded questions.
         </p>
+        <button
+          onClick={onOpenRegister}
+          className="inline-flex items-center space-x-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold shadow-lg shadow-indigo-600/25 transition-all active:scale-95"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Register First Repository</span>
+        </button>
       </div>
     );
   }
 
   const statCards = [
     { label: "Python Files", value: activeRepo.total_files, icon: FileCode, color: "text-blue-400" },
-    { label: "Functions & Methods", value: activeRepo.total_functions, icon: Code2, color: "text-emerald-400" },
+    {
+      label: "Functions & Methods",
+      value: activeRepo.total_functions,
+      icon: Code2,
+      color: "text-emerald-400",
+    },
     { label: "Classes Defined", value: activeRepo.total_classes, icon: Boxes, color: "text-purple-400" },
     { label: "Total Code Lines", value: activeRepo.total_lines, icon: Layers, color: "text-amber-400" },
   ];
 
   return (
-    <div className="p-8 max-w-7xl mx-auto space-y-8 animate-in fade-in duration-200">
+    <div className="p-8 max-w-7xl mx-auto space-y-8">
       {/* Header Banner */}
       <div className="glass-panel rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -78,22 +135,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className={`px-2.5 py-0.5 rounded-full text-xs font-semibold uppercase tracking-wider ${
                 activeRepo.status === "indexed"
                   ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                  : activeRepo.status === "failed"
+                  ? "bg-red-500/10 text-red-400 border border-red-500/20"
                   : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
               }`}
             >
               {activeRepo.status}
             </span>
           </div>
-          <p className="text-xs font-mono text-slate-400 mt-1 flex items-center space-x-1.5">
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span>{activeRepo.root_path}</span>
+          <p className="text-xs font-mono text-slate-400 mt-1.5 flex items-center space-x-1.5">
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="break-all">{activeRepo.root_path}</span>
           </p>
         </div>
 
         <div className="flex items-center space-x-3">
           <button
             onClick={handleIngest}
-            disabled={ingesting}
+            disabled={ingesting || deleting}
             className="flex items-center space-x-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-lg shadow-indigo-600/25 transition-all active:scale-95"
           >
             {ingesting ? (
@@ -104,9 +163,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
             ) : (
               <>
                 <Play className="h-4 w-4 fill-white" />
-                <span>{activeRepo.status === "indexed" ? "Re-index Codebase" : "Ingest & Build Graph"}</span>
+                <span>
+                  {activeRepo.status === "indexed" ? "Re-index Codebase" : "Ingest & Build Graph"}
+                </span>
               </>
             )}
+          </button>
+
+          <button
+            onClick={() => handleDelete(activeRepo.id)}
+            disabled={ingesting || deleting}
+            title="Remove repository"
+            className="flex items-center space-x-1.5 px-3 py-2.5 bg-slate-900 hover:bg-red-950/50 border border-slate-800 hover:border-red-500/30 text-slate-400 hover:text-red-300 rounded-lg text-xs font-semibold transition-all"
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>Delete</span>
           </button>
         </div>
       </div>
@@ -119,15 +190,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
       )}
 
       {ingestStats && (
-        <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs text-emerald-300 flex items-center justify-between">
+        <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs text-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center space-x-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
             <span>
-              Ingestion complete! Processed {ingestStats.files || activeRepo.total_files} files,{" "}
-              {ingestStats.functions || activeRepo.total_functions} functions, and {ingestStats.calls || 0} calls into Neo4j.
+              Indexed {ingestStats.files || activeRepo.total_files} files,{" "}
+              {ingestStats.functions || activeRepo.total_functions} functions,{" "}
+              {ingestStats.calls || 0} call edges
+              {ingestStats.embeddings_available
+                ? `, and ${ingestStats.embedded_functions} semantic embeddings`
+                : " (semantic embeddings skipped)"}
+              {ingestStats.neo4j_online ? " into Neo4j." : " (local persistent store)."}
             </span>
           </div>
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-3 shrink-0">
             <button
               onClick={() => onNavigateToTab("explorer")}
               className="text-xs font-semibold underline hover:text-white"
@@ -165,38 +241,131 @@ export const Dashboard: React.FC<DashboardProps> = ({
         })}
       </div>
 
+      {/* Hybrid Code Search */}
+      <div className="glass-panel p-6 rounded-xl space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-bold text-white flex items-center space-x-2">
+              <Search className="h-4 w-4 text-indigo-400" />
+              <span>Hybrid Code Search</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Search symbols by intent, identifier name, and call-graph relevance.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSearch} className="flex items-center space-x-3">
+          <input
+            type="text"
+            placeholder="Search functions, workflows, or identifiers (e.g. authenticate_user, Neo4jClient)..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono"
+          />
+          <button
+            type="submit"
+            disabled={searching || !searchQuery.trim()}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold transition-all"
+          >
+            {searching ? "Searching..." : "Search"}
+          </button>
+        </form>
+
+        {searchResults && (
+          <div className="space-y-2 pt-2">
+            {searchResults.length === 0 ? (
+              <div className="text-xs text-slate-500 italic">
+                No matching symbols found. Try ingesting the repository first or using different keywords.
+              </div>
+            ) : (
+              searchResults.map((hit) => (
+                <div
+                  key={hit.id}
+                  onClick={() => onNavigateToFile(hit.file_path, hit.start_line, hit.end_line)}
+                  className="p-3.5 rounded-lg bg-slate-900/70 border border-slate-800 hover:border-indigo-500/40 cursor-pointer transition-all"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2 min-w-0">
+                      <span className="font-mono text-xs font-bold text-emerald-300 truncate">
+                        {hit.qualified_name}
+                      </span>
+                      <span className="text-[11px] font-mono text-indigo-400 flex items-center space-x-1 shrink-0">
+                        <span>
+                          {hit.file_path}:{hit.start_line}-{hit.end_line}
+                        </span>
+                        <ExternalLink className="h-3 w-3" />
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 shrink-0">
+                      Score: {(hit.final_score * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400 mt-1 truncate">
+                    {hit.signature}
+                  </div>
+                  {hit.reasons.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {hit.reasons.map((r, i) => (
+                        <span
+                          key={i}
+                          className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300"
+                        >
+                          {r}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Quick Access Actions */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div
           onClick={() => onNavigateToTab("explorer")}
-          className="glass-panel p-6 rounded-xl cursor-pointer hover:border-indigo-500/40 transition-all group"
+          className="glass-panel glass-panel-hover p-5 rounded-xl cursor-pointer transition-all group"
         >
           <Code2 className="h-6 w-6 text-indigo-400 mb-3 group-hover:scale-110 transition-transform" />
           <h3 className="text-sm font-bold text-white mb-1">Code Explorer</h3>
           <p className="text-xs text-slate-400">
-            Browse AST entities, view exact source code lines, functions, classes, and calls.
+            Browse folder trees, AST symbols, signatures, and highlighted source lines.
           </p>
         </div>
 
         <div
           onClick={() => onNavigateToTab("graph")}
-          className="glass-panel p-6 rounded-xl cursor-pointer hover:border-indigo-500/40 transition-all group"
+          className="glass-panel glass-panel-hover p-5 rounded-xl cursor-pointer transition-all group"
         >
           <Boxes className="h-6 w-6 text-purple-400 mb-3 group-hover:scale-110 transition-transform" />
           <h3 className="text-sm font-bold text-white mb-1">Knowledge Graph</h3>
           <p className="text-xs text-slate-400">
-            Visualize caller-callee neighborhoods, class inheritance, and file dependencies.
+            Interactive React Flow visualization of calls, classes, and file definitions.
+          </p>
+        </div>
+
+        <div
+          onClick={() => onNavigateToTab("chat")}
+          className="glass-panel glass-panel-hover p-5 rounded-xl cursor-pointer transition-all group"
+        >
+          <MessageSquare className="h-6 w-6 text-sky-400 mb-3 group-hover:scale-110 transition-transform" />
+          <h3 className="text-sm font-bold text-white mb-1">AI Codebase Chat</h3>
+          <p className="text-xs text-slate-400">
+            Ask architecture questions grounded in hybrid retrieval and exact citations.
           </p>
         </div>
 
         <div
           onClick={() => onNavigateToTab("impact")}
-          className="glass-panel p-6 rounded-xl cursor-pointer hover:border-indigo-500/40 transition-all group"
+          className="glass-panel glass-panel-hover p-5 rounded-xl cursor-pointer transition-all group"
         >
           <Layers className="h-6 w-6 text-emerald-400 mb-3 group-hover:scale-110 transition-transform" />
           <h3 className="text-sm font-bold text-white mb-1">Impact Analysis</h3>
           <p className="text-xs text-slate-400">
-            Select any function to calculate blast radius before making code modifications.
+            Trace upstream callers and test suites before modifying a function.
           </p>
         </div>
       </div>
@@ -218,12 +387,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   : "bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700"
               }`}
             >
-              <div>
+              <div className="min-w-0 pr-4">
                 <span className="font-bold text-xs">{repo.name}</span>
-                <span className="text-[11px] text-slate-500 block font-mono">{repo.root_path}</span>
+                <span className="text-[11px] text-slate-500 block font-mono truncate">
+                  {repo.root_path}
+                </span>
               </div>
-              <div className="text-right text-[11px] text-slate-400">
-                <span>{repo.total_files} files • {repo.total_functions} functions</span>
+              <div className="text-right text-[11px] text-slate-400 shrink-0">
+                <span>
+                  {repo.total_files} files • {repo.total_functions} functions
+                </span>
               </div>
             </div>
           ))}

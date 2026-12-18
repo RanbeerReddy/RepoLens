@@ -1,5 +1,5 @@
 import React from "react";
-import { FolderGit2, Plus, Database, Cpu } from "lucide-react";
+import { FolderGit2, Plus, Database, Cpu, Activity } from "lucide-react";
 import { Repository } from "../types";
 
 interface NavbarProps {
@@ -7,7 +7,7 @@ interface NavbarProps {
   activeRepo: Repository | null;
   onSelectRepo: (repo: Repository) => void;
   onOpenRegister: () => void;
-  health: { neo4j: boolean; llm: boolean };
+  health: { api: boolean; neo4j: boolean; llm: boolean };
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -18,7 +18,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   health,
 }) => {
   return (
-    <header className="h-16 border-b border-slate-800 bg-[#0f172a]/80 backdrop-blur px-6 flex items-center justify-between sticky top-0 z-40">
+    <header className="h-16 border-b border-slate-800 bg-[#0f172a]/90 backdrop-blur px-6 flex items-center justify-between sticky top-0 z-40">
       {/* Brand */}
       <div className="flex items-center space-x-3">
         <div className="h-9 w-9 rounded-lg bg-indigo-600 flex items-center justify-center shadow-lg shadow-indigo-500/25">
@@ -39,7 +39,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center bg-slate-900/90 border border-slate-800 rounded-lg px-3 py-1.5 focus-within:border-indigo-500 transition-colors">
           <span className="text-xs text-slate-400 mr-2 font-medium">Repo:</span>
           <select
-            className="bg-transparent text-sm text-slate-200 font-medium focus:outline-none cursor-pointer pr-4"
+            className="bg-transparent text-sm text-slate-200 font-medium focus:outline-none cursor-pointer pr-4 max-w-[260px]"
             value={activeRepo?.id || ""}
             onChange={(e) => {
               const selected = repositories.find((r) => r.id === e.target.value);
@@ -65,17 +65,29 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Right: Service Status Badges */}
-      <div className="flex items-center space-x-3 text-xs font-medium">
+      <div className="flex items-center space-x-2.5 text-xs font-medium">
+        <div
+          className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full border ${
+            health.api
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+              : "bg-red-500/10 border-red-500/30 text-red-400"
+          }`}
+          title={health.api ? "Backend API Online" : "Backend API Unreachable"}
+        >
+          <Activity className="h-3.5 w-3.5" />
+          <span>API: {health.api ? "Online" : "Offline"}</span>
+        </div>
+
         <div
           className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-full border ${
             health.neo4j
               ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
               : "bg-slate-800 border-slate-700 text-slate-400"
           }`}
-          title={health.neo4j ? "Neo4j Connected" : "Neo4j Offline (Using in-memory engine)"}
+          title={health.neo4j ? "Neo4j Connected" : "Neo4j Offline (Using local persistent store)"}
         >
           <Database className="h-3.5 w-3.5" />
-          <span>Neo4j: {health.neo4j ? "Online" : "Offline"}</span>
+          <span>Neo4j: {health.neo4j ? "Online" : "Fallback"}</span>
         </div>
 
         <div
@@ -84,10 +96,10 @@ export const Navbar: React.FC<NavbarProps> = ({
               ? "bg-indigo-500/10 border-indigo-500/30 text-indigo-400"
               : "bg-slate-800 border-slate-700 text-slate-400"
           }`}
-          title={health.llm ? "vLLM Inference Online" : "vLLM Offline (Using evidence extraction fallback)"}
+          title={health.llm ? "LLM Inference Online" : "LLM Offline (Using evidence fallback)"}
         >
           <Cpu className="h-3.5 w-3.5" />
-          <span>vLLM: {health.llm ? "Online" : "Offline"}</span>
+          <span>LLM: {health.llm ? "Online" : "Fallback"}</span>
         </div>
       </div>
     </header>

@@ -1,41 +1,75 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   GitBranch,
   FileCode,
   ArrowRight,
   Search,
+  AlertCircle,
 } from "lucide-react";
-import { ImpactReport, Repository } from "../types";
-import { analyzeImpact } from "../services/api";
+import { ImpactReport, Repository, SymbolItem } from "../types";
+import { analyzeImpact, listSymbols } from "../services/api";
 
 interface ImpactViewProps {
   activeRepo: Repository;
   initialFunction?: string;
+  onNavigateToFile?: (filePath: string, startLine?: number, endLine?: number) => void;
 }
 
 export const ImpactView: React.FC<ImpactViewProps> = ({
   activeRepo,
   initialFunction,
+  onNavigateToFile,
 }) => {
   const [functionName, setFunctionName] = useState(initialFunction || "");
+  const [symbols, setSymbols] = useState<SymbolItem[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [report, setReport] = useState<ImpactReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleAnalyze = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!functionName.trim()) return;
-
+  const runAnalysis = async (target: string) => {
+    const clean = target.trim();
+    if (!clean) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await analyzeImpact(activeRepo.id, functionName.trim());
+      const res = await analyzeImpact(activeRepo.id, clean);
       setReport(res);
     } catch (err: any) {
       setError(err.message || "Impact analysis failed");
     } finally {
       setLoading(false);
     }
+  };
+
+  useEffect(() => {
+    listSymbols(activeRepo.id)
+      .then((res) => setSymbols(res.filter((s) => s.kind !== "class")))
+      .catch(() => setSymbols([]));
+  }, [activeRepo.id]);
+
+  useEffect(() => {
+    if (initialFunction) {
+      setFunctionName(initialFunction);
+      runAnalysis(initialFunction);
+    }
+  }, [initialFunction, activeRepo.id]);
+
+  const matchingSymbols = useMemo(() => {
+    const q = functionName.trim().toLowerCase();
+    if (!q) return symbols.slice(0, 8);
+    return symbols
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) || s.qualified_name.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [symbols, functionName]);
+
+  const handleAnalyze = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setShowSuggestions(false);
+    await runAnalysis(functionName);
   };
 
   return (
@@ -48,20 +82,48 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
             <span>Change Impact Blast-Radius Analysis</span>
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Identify all direct callers, transitive dependents, and potentially affected test suites before modifying code.
+            Identify direct callers, transitive dependents, callees, and potentially affected test suites before modifying code.
           </p>
         </div>
 
-        <form onSubmit={handleAnalyze} className="flex items-center space-x-3">
+        <form onSubmit={handleAnalyze} className="flex items-center space-x-3 relative">
           <div className="relative flex-1">
-            <Search className="h-4 w-4 absolute left-3 top-3 text-slate-500" />
+            <Search className="h-4 w-4 absolute left-3 top-2.5 text-slate-500" />
             <input
               type="text"
-              placeholder="Enter function name (e.g. authenticate_user, verify_password)..."
+              placeholder="Select or enter function name (e.g. authenticate_user, ping)..."
               value={functionName}
-              onChange={(e) => setFunctionName(e.target.value)}
+              onFocus={() => setShowSuggestions(true)}
+              onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
+              onChange={(e) => {
+                setFunctionName(e.target.value);
+                setShowSuggestions(true);
+              }}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono"
             />
+            {showSuggestions && matchingSymbols.length > 0 && (
+              <div className="absolute left-0 right-0 top-10 z-30 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl max-h-60 overflow-y-auto">
+                {matchingSymbols.map((sym) => (
+                  <button
+                    type="button"
+                    key={sym.id}
+                    onMouseDown={() => {
+                      setFunctionName(sym.qualified_name);
+                      setShowSuggestions(false);
+                      runAnalysis(sym.qualified_name);
+                    }}
+                    className="w-full text-left px-3 py-2 hover:bg-slate-800 flex items-center justify-between text-xs border-b border-slate-800/60 last:border-b-0"
+                  >
+                    <span className="font-mono text-emerald-300 font-semibold truncate">
+                      {sym.qualified_name}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-500 ml-2 shrink-0">
+                      {sym.file_path}:{sym.start_line}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <button
             type="submit"
@@ -74,14 +136,15 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
       </div>
 
       {error && (
-        <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-400">
-          {error}
+        <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-400 flex items-center space-x-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
       {/* Impact Report Card */}
       {report && (
-        <div className="space-y-6 animate-in fade-in duration-200">
+        <div className="space-y-6">
           {/* Target Overview & Badge */}
           <div className="glass-panel p-6 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div>
@@ -92,11 +155,11 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
                 {report.target_function}()
               </div>
               <div className="text-xs text-slate-400 font-mono mt-0.5">
-                {report.target_file_path}
+                {report.target_qualified_name} • {report.target_file_path}
               </div>
             </div>
 
-            <div className="text-right">
+            <div className="sm:text-right">
               <span
                 className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider inline-block ${
                   report.impact_level === "LOW"
@@ -119,15 +182,11 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
             <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 block mb-1">
               Architecture Impact Assessment
             </span>
-            <p className="text-xs text-slate-200 leading-relaxed font-sans">
-              {report.analysis_summary}
-            </p>
-            <p className="text-[10px] text-slate-500 mt-2 italic">
-              {report.disclaimer}
-            </p>
+            <p className="text-xs text-slate-200 leading-relaxed">{report.analysis_summary}</p>
+            <p className="text-[10px] text-slate-500 mt-2 italic">{report.disclaimer}</p>
           </div>
 
-          {/* Callers & Affected Files Grid */}
+          {/* Callers, Indirect Callers, Callees & Affected Files */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Direct Callers */}
             <div className="glass-panel p-5 rounded-xl space-y-3">
@@ -135,20 +194,53 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
                 Direct Dependents ({report.direct_callers.length})
               </h3>
               {report.direct_callers.length === 0 ? (
-                <div className="text-xs text-slate-500 italic">No direct upstream callers detected.</div>
+                <div className="text-xs text-slate-500 italic">
+                  No direct upstream callers detected.
+                </div>
               ) : (
                 <div className="space-y-1.5 font-mono text-xs">
                   {report.direct_callers.map((c) => (
-                    <div
+                    <button
                       key={c.id}
-                      className="p-2 bg-slate-900/80 rounded border border-slate-800 flex items-center justify-between"
+                      onClick={() =>
+                        onNavigateToFile &&
+                        onNavigateToFile(c.file_path, c.start_line, c.end_line)
+                      }
+                      className="w-full text-left p-2 bg-slate-900/80 hover:bg-slate-800 rounded border border-slate-800 flex items-center justify-between transition-colors"
                     >
                       <span className="text-emerald-400 font-semibold">{c.name}()</span>
                       <span className="text-slate-500 text-[10px]">
                         {c.file_path}:{c.start_line}
                       </span>
-                    </div>
+                    </button>
                   ))}
+                </div>
+              )}
+
+              {report.indirect_callers.length > 0 && (
+                <div className="pt-3 border-t border-slate-800 space-y-1.5">
+                  <h4 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    Indirect Dependents ({report.indirect_callers.length})
+                  </h4>
+                  <div className="space-y-1 font-mono text-xs">
+                    {report.indirect_callers.map((c) => (
+                      <button
+                        key={c.id}
+                        onClick={() =>
+                          onNavigateToFile &&
+                          onNavigateToFile(c.file_path, c.start_line, c.end_line)
+                        }
+                        className="w-full text-left p-2 bg-slate-900/60 hover:bg-slate-800 rounded border border-slate-800 flex items-center justify-between"
+                      >
+                        <span className="text-sky-300">
+                          {c.name}() <span className="text-slate-500">d={c.depth}</span>
+                        </span>
+                        <span className="text-slate-500 text-[10px]">
+                          {c.file_path}:{c.start_line}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -162,27 +254,50 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
                 {report.affected_files.map((file) => {
                   const isTest = report.relevant_tests.includes(file);
                   return (
-                    <div
+                    <button
                       key={file}
-                      className={`p-2 rounded border flex items-center justify-between ${
+                      onClick={() => onNavigateToFile && onNavigateToFile(file)}
+                      className={`w-full text-left p-2 rounded border flex items-center justify-between transition-colors ${
                         isTest
-                          ? "bg-amber-500/10 border-amber-500/20 text-amber-300"
-                          : "bg-slate-900/80 border-slate-800 text-slate-300"
+                          ? "bg-amber-500/10 border-amber-500/20 text-amber-300 hover:bg-amber-500/20"
+                          : "bg-slate-900/80 border-slate-800 text-slate-300 hover:bg-slate-800"
                       }`}
                     >
-                      <div className="flex items-center space-x-2">
-                        <FileCode className="h-3.5 w-3.5" />
-                        <span>{file}</span>
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <FileCode className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{file}</span>
                       </div>
                       {isTest && (
-                        <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 px-1.5 py-0.5 rounded text-amber-400">
+                        <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 px-1.5 py-0.5 rounded text-amber-400 shrink-0">
                           Test Suite
                         </span>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
+
+              {report.callees.length > 0 && (
+                <div className="pt-3 border-t border-slate-800 space-y-1.5">
+                  <h4 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    Outgoing Callees ({report.callees.length})
+                  </h4>
+                  <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                    {report.callees.map((c) => (
+                      <button
+                        key={c.id}
+                        onClick={() =>
+                          onNavigateToFile &&
+                          onNavigateToFile(c.file_path, c.start_line, c.end_line)
+                        }
+                        className="px-2 py-1 rounded bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-slate-300"
+                      >
+                        {c.name}()
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -194,7 +309,10 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
               </h3>
               <div className="space-y-1 font-mono text-xs">
                 {report.dependency_paths.map((path, idx) => (
-                  <div key={idx} className="p-2 bg-slate-950/60 rounded text-slate-300 flex items-center space-x-2">
+                  <div
+                    key={idx}
+                    className="p-2 bg-slate-950/60 rounded text-slate-300 flex items-center space-x-2"
+                  >
                     <ArrowRight className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
                     <span>{path}</span>
                   </div>

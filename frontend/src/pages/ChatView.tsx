@@ -1,17 +1,17 @@
-import React, { useState } from "react";
-import { Send, Bot, User, FileText, Sparkles } from "lucide-react";
-import { ChatResponse, Repository } from "../types";
+import React, { useState, useEffect } from "react";
+import { Send, Bot, User, FileText, Sparkles, Cpu } from "lucide-react";
+import { ChatResponse, ChatSource, Repository } from "../types";
 import { askChat } from "../services/api";
 
 interface ChatViewProps {
   activeRepo: Repository;
-  onNavigateToFile?: (file: string) => void;
+  onNavigateToFile?: (file: string, startLine?: number, endLine?: number) => void;
 }
 
 interface Message {
   role: "user" | "assistant";
   content: string;
-  sources?: any[];
+  sources?: ChatSource[];
   llm_used?: boolean;
 }
 
@@ -19,14 +19,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   activeRepo,
   onNavigateToFile,
 }) => {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: "assistant",
-      content: `Hello! I am RepoLens. Ask me any question about the structure, auth, dependencies, or workflows in **${activeRepo.name}**. All answers are grounded in real AST and graph facts.`,
-    },
-  ]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [inputQuery, setInputQuery] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setMessages([
+      {
+        role: "assistant",
+        content: `Hello! I am RepoLens. Ask me any question about the structure, dependencies, or workflows in ${activeRepo.name}. All answers are grounded in verified AST and graph facts.`,
+      },
+    ]);
+  }, [activeRepo.id, activeRepo.name]);
 
   const handleSend = async (queryText?: string) => {
     const q = (queryText || inputQuery).trim();
@@ -60,9 +64,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const suggestions = [
-    "How does user authentication work?",
+    "How is ingestion and parsing structured?",
     "Where are database connections initialized?",
-    "What dependencies call verify_password?",
+    "What functions handle repository search or impact?",
   ];
 
   return (
@@ -89,6 +93,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   : "bg-slate-900 border border-slate-800 text-slate-200 rounded-tl-none shadow-md"
               }`}
             >
+              {msg.role === "assistant" && msg.llm_used !== undefined && (
+                <div className="mb-2 flex items-center space-x-1.5 text-[10px] font-semibold">
+                  <Cpu className="h-3 w-3 text-indigo-400" />
+                  <span className={msg.llm_used ? "text-indigo-300" : "text-amber-400"}>
+                    {msg.llm_used ? "LLM + Hybrid Retrieval" : "Grounded Evidence Fallback"}
+                  </span>
+                </div>
+              )}
+
               <div className="whitespace-pre-wrap">{msg.content}</div>
 
               {/* Source Citations */}
@@ -101,7 +114,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     {msg.sources.map((s, sIdx) => (
                       <button
                         key={sIdx}
-                        onClick={() => onNavigateToFile && onNavigateToFile(s.file_path)}
+                        onClick={() =>
+                          onNavigateToFile &&
+                          onNavigateToFile(s.file_path, s.start_line, s.end_line)
+                        }
                         className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-slate-800/90 hover:bg-slate-700/80 border border-slate-700/60 text-indigo-300 font-mono text-[11px] transition-colors"
                       >
                         <FileText className="h-3 w-3" />
@@ -129,7 +145,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="h-8 w-8 rounded-lg bg-indigo-600/50 flex items-center justify-center animate-pulse">
               <Bot className="h-4 w-4 text-white" />
             </div>
-            <span>Searching hybrid index and reasoning with vLLM...</span>
+            <span>Searching hybrid index and reasoning...</span>
           </div>
         )}
       </div>
