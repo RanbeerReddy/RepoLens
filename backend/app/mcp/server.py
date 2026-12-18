@@ -2,14 +2,19 @@
 
 Exposes codebase intelligence, hybrid retrieval, symbol lookup, dependency tracing,
 and change impact analysis to external AI assistants (Claude Desktop, Cursor, etc.).
+Supports both Neo4j and local RepoStore fallback when Neo4j is offline.
 """
 
 from __future__ import annotations
 
+import argparse
+from collections import deque
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 
+from app.core.config import settings
+from app.core.store import RepoStore, get_store
 from app.graph.neo4j_client import Neo4jClient
 from app.graph.queries import GraphQueries
 from app.retrieval.hybrid_search import HybridSearchEngine
@@ -69,24 +74,29 @@ def create_mcp_server(
     neo4j_client: Optional[Neo4jClient] = None,
     hybrid_engine: Optional[HybridSearchEngine] = None,
     impact_svc: Optional[ImpactService] = None,
+    store: Optional[RepoStore] = None,
 ) -> FastMCP:
     """Factory creating configured FastMCP server instance."""
     server = FastMCP(
         "repolens",
         instructions="RepoLens AI Codebase Intelligence MCP Server",
+        host=settings.mcp_server_host,
+        port=settings.mcp_server_port,
     )
 
     client = neo4j_client or Neo4jClient()
-    hybrid = hybrid_engine or HybridSearchEngine(client=client)
-    impact = impact_svc or ImpactService(neo4j_client=client)
-    queries = GraphQueries(client)
+    local_store = store or get_store()
+
+    def _active_neo4j() -> Optional[Neo4jClient]:
+        return client if client.ping() else None
 
     @server.tool()
     def list_repositories() -> list[dict[str, Any]]:
         """List all repositories currently registered and indexed in RepoLens."""
-        if not client.ping():
-            return [{"status": "Neo4j database offline"}]
-        return client.execute_read(LIST_REPOS_QUERY)
+        if client.ping():
+            return client.execute_read(LIST_REPOS_QUERY)
+        repos = local_store.list_repos()
+        return repos if repos else [{"status": "No repositories indexed (Neo4j offline)"}]
 
     @server.tool()
     def search_code(
@@ -98,7 +108,8 @@ def create_mcp_server(
         Search codebase using hybrid retrieval (semantic, keyword, and graph).
         Returns matching symbols with verified file paths, line ranges, and source code.
         """
-        results = hybrid.search(query=query, limit=limit, repo_id=repo_id)
+        engine = hybrid_engine or HybridSearchEngine(client=_active_neo4j())
+        results = engine.search(query=query, limit=limit, repo_id=repo_id)
         return [
             {
                 "name": r.name,
@@ -122,15 +133,34 @@ def create_mcp_server(
         """
         Retrieve complete symbol details (signature, docstring, source, callers, callees).
         """
-        if not client.ping():
-            return {"error": "Neo4j database offline"}
-        records = client.execute_read(
-            GET_SYMBOL_QUERY,
-            {"name": symbol_name, "repo_id": repo_id},
-        )
-        if not records:
-            return {"error": f"Symbol '{symbol_name}' not found."}
-        return records[0]
+        if client.ping():
+            records = client.execute_read(
+                GET_SYMBOL_QUERY,
+                {"name": symbol_name, "repo_id": repo_id},
+            )
+            if not records:
+                return {"error": f"Symbol '{symbol_name}' not found."}
+            return records[0]
+
+        repo_ids = [repo_id] if repo_id else [r["id"] for r in local_store.list_repos()]
+        for rid in repo_ids:
+            graph = local_store.get_call_graph(rid)
+            if not graph:
+                continue
+            catalog, forward, reverse = graph
+            match = _find_symbol(catalog, symbol_name)
+            if match:
+                fid = match["id"]
+                return {
+                    **match,
+                    "callers": [
+                        catalog[c]["name"] for c in reverse.get(fid, []) if c in catalog
+                    ],
+                    "callees": [
+                        catalog[c]["name"] for c in forward.get(fid, []) if c in catalog
+                    ],
+                }
+        return {"error": f"Symbol '{symbol_name}' not found."}
 
     @server.tool()
     def trace_dependencies(
@@ -141,15 +171,53 @@ def create_mcp_server(
         """
         Trace direct callers, callees, and multi-hop dependency execution paths for a function.
         """
-        callers = queries.get_callers(symbol_name, repo_id=repo_id)
-        callees = queries.get_callees(symbol_name)
-        paths = queries.trace_dependencies(symbol_name, max_depth=depth)
-        return {
-            "symbol": symbol_name,
-            "callers": callers,
-            "callees": callees,
-            "paths": paths,
-        }
+        if client.ping():
+            queries = GraphQueries(client)
+            callers = queries.get_callers(symbol_name, repo_id=repo_id)
+            callees = queries.get_callees(symbol_name, repo_id=repo_id)
+            paths = queries.trace_dependencies(symbol_name, max_depth=depth, repo_id=repo_id)
+            return {
+                "symbol": symbol_name,
+                "callers": callers,
+                "callees": callees,
+                "paths": paths,
+            }
+
+        repo_ids = [repo_id] if repo_id else [r["id"] for r in local_store.list_repos()]
+        for rid in repo_ids:
+            graph = local_store.get_call_graph(rid)
+            if not graph:
+                continue
+            catalog, forward, reverse = graph
+            match = _find_symbol(catalog, symbol_name)
+            if not match:
+                continue
+            fid = match["id"]
+            callers = [catalog[c] for c in reverse.get(fid, []) if c in catalog]
+            callees = [catalog[c] for c in forward.get(fid, []) if c in catalog]
+            max_d = max(1, min(depth, 5))
+            paths: list[dict[str, Any]] = []
+            q: deque[tuple[str, int, list[dict[str, Any]]]] = deque([(fid, 0, [match])])
+            while q:
+                cur, d, path_nodes = q.popleft()
+                if d >= max_d:
+                    continue
+                for nxt in forward.get(cur, []):
+                    if nxt not in catalog:
+                        continue
+                    nxt_node = catalog[nxt]
+                    new_path = [*path_nodes, nxt_node]
+                    paths.append({"path_nodes": new_path, "depth": d + 1})
+                    if nxt not in {n["id"] for n in path_nodes}:
+                        q.append((nxt, d + 1, new_path))
+            return {
+                "symbol": symbol_name,
+                "callers": callers,
+                "callees": callees,
+                "paths": paths,
+            }
+
+        return {"symbol": symbol_name, "callers": [], "callees": [], "paths": []}
 
     @server.tool()
     def impact_analysis(
@@ -160,7 +228,8 @@ def create_mcp_server(
         Run static change impact analysis to assess breakages before modifying a function.
         Returns impact level (LOW/MEDIUM/HIGH), dependents, affected files, tests, and summary.
         """
-        report = impact.analyze_impact(function_name, repo_id=repo_id)
+        svc = impact_svc or ImpactService(neo4j_client=_active_neo4j(), store=local_store)
+        report = svc.analyze_impact(function_name, repo_id=repo_id)
         return report.model_dump()
 
     @server.tool()
@@ -168,15 +237,53 @@ def create_mcp_server(
         """
         Summarize repository topology: total files, functions, classes, and top module samples.
         """
-        if not client.ping():
-            return {"error": "Neo4j database offline"}
-        records = client.execute_read(EXPLAIN_ARCH_QUERY, {"repo_id": repo_id})
-        return records[0] if records else {"error": "No architecture data available"}
+        if client.ping():
+            records = client.execute_read(EXPLAIN_ARCH_QUERY, {"repo_id": repo_id})
+            return records[0] if records else {"error": "No architecture data available"}
+
+        repos = local_store.list_repos()
+        target = (
+            local_store.get_repo(repo_id)
+            if repo_id
+            else (repos[0] if repos else None)
+        )
+        if not target:
+            return {"error": "No architecture data available"}
+        parsed = local_store.get_parsed(target["id"])
+        sample_files = [f.file_path for f in parsed.files[:10]] if parsed else []
+        return {
+            "repo_id": target["id"],
+            "repo_name": target["name"],
+            "root_path": target["root_path"],
+            "file_count": target.get("total_files", 0),
+            "function_count": target.get("total_functions", 0),
+            "class_count": target.get("total_classes", 0),
+            "sample_files": sample_files,
+        }
 
     return server
+
+
+def _find_symbol(catalog: dict[str, dict[str, Any]], name: str) -> Optional[dict[str, Any]]:
+    if name in catalog:
+        return catalog[name]
+    for entry in catalog.values():
+        if entry["qualified_name"] == name:
+            return entry
+    for entry in catalog.values():
+        if entry["name"] == name:
+            return entry
+    return None
 
 
 mcp = create_mcp_server()
 
 if __name__ == "__main__":
-    mcp.run()
+    parser = argparse.ArgumentParser(description="Run RepoLens MCP Server")
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "sse", "streamable-http"],
+        default="stdio",
+    )
+    args = parser.parse_args()
+    mcp.run(transport=args.transport)
