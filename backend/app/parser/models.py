@@ -86,13 +86,20 @@ class ClassEntity(BaseModel):
 
 
 class ParsedFile(BaseModel):
-    """Represents a parsed Python source file."""
+    """Represents a parsed Python source file or indexed doc/config/text file."""
 
     id: str = Field(description="Stable entity identifier (e.g. file:relative_path)")
     file_path: str = Field(description="Normalized relative file path with forward slashes")
     file_hash: str = Field(description="SHA-256 hash of file contents")
     size_bytes: int = Field(description="File size in bytes")
     total_lines: int = Field(description="Total line count")
+    file_type: str = Field(
+        default="python", description="File category: python, doc, config, or text"
+    )
+    language: str = Field(default="python", description="Detected file format or language")
+    content: Optional[str] = Field(
+        default=None, description="Raw text content stored for non-Python files"
+    )
     docstring: Optional[str] = Field(default=None, description="Module-level docstring if present")
     imports: list[ImportEntity] = Field(default_factory=list, description="Imports in this file")
     classes: list[ClassEntity] = Field(

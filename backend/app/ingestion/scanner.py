@@ -33,9 +33,13 @@ class RepositoryScanner:
         ".ruff_cache",
         ".mypy_cache",
         ".tox",
+        ".repolens_data",
         "node_modules",
         "dist",
         "build",
+        "coverage",
+        ".next",
+        "target",
         ".eggs",
         "*.egg-info",
         ".idea",
@@ -49,6 +53,44 @@ class RepositoryScanner:
         ".so",
         ".dll",
         ".dylib",
+        ".exe",
+        ".bin",
+        ".obj",
+        ".o",
+        ".a",
+        ".lib",
+        ".class",
+        ".jar",
+        ".war",
+        ".whl",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".7z",
+        ".rar",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".bmp",
+        ".tiff",
+        ".pdf",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".eot",
+        ".otf",
+        ".mp3",
+        ".mp4",
+        ".wav",
+        ".avi",
+        ".mov",
+        ".sqlite",
+        ".db",
     }
 
     def __init__(
@@ -140,7 +182,7 @@ class RepositoryScanner:
         """Determines if a directory should be skipped."""
         if dirname in self.DEFAULT_IGNORED_DIRS:
             return True
-        if dirname.startswith("."):
+        if dirname.startswith(".") and dirname != ".github":
             return True
         if dirname.endswith(".egg-info"):
             return True
@@ -162,12 +204,21 @@ class RepositoryScanner:
         root: Path,
         gitignore_spec: Optional[pathspec.PathSpec],
     ) -> bool:
-        """Determines if a file is an eligible Python source file."""
-        if not filename.endswith(".py"):
+        """Determines if a file is an eligible source, config, or doc text file."""
+        lower_name = filename.lower()
+        if lower_name == ".ds_store":
             return False
 
-        if filename.startswith("."):
-            return True
+        # Skip secret .env files while keeping .env.example / .env.sample / .env.template
+        if lower_name == ".env" or (
+            lower_name.startswith(".env.")
+            and not any(tok in lower_name for tok in (".example", ".sample", ".template"))
+        ):
+            return False
+
+        ext = Path(filename).suffix.lower()
+        if ext in self.DEFAULT_IGNORED_EXTENSIONS:
+            return False
 
         if gitignore_spec:
             try:
@@ -177,7 +228,17 @@ class RepositoryScanner:
             except ValueError:
                 pass
 
-        return True
+        return not self._is_binary_file(file_path)
+
+    @staticmethod
+    def _is_binary_file(file_path: Path) -> bool:
+        """Returns True if file contains NUL bytes in its leading chunk."""
+        try:
+            with open(file_path, "rb") as f:
+                chunk = f.read(8192)
+            return b"\x00" in chunk
+        except (OSError, PermissionError):
+            return True
 
     def _load_gitignore(self, root: Path) -> Optional[pathspec.PathSpec]:
         """Loads and compiles .gitignore from the root folder if present."""

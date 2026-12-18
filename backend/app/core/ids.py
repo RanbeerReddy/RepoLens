@@ -34,3 +34,14 @@ def make_func_id(
     clean_path = file_path.replace("\\", "/").lstrip("./")
     scope = class_name or "global"
     return f"func:{repo_id}:{clean_path}:{scope}:{func_name}"
+
+
+def make_chunk_id(
+    repo_id: str,
+    file_path: str,
+    start_line: int,
+    end_line: int,
+) -> str:
+    """Builds a repository-scoped FileChunk node ID."""
+    clean_path = file_path.replace("\\", "/").lstrip("./")
+    return f"chunk:{repo_id}:{clean_path}:{start_line}-{end_line}"
