@@ -29,8 +29,9 @@ frontend/build/
 .env.local
 .env.production
 
-# Neo4j
+# Neo4j & Local Store
 neo4j_data/
+.repolens_data/
 
 # Docker
 docker-compose.override.yml
