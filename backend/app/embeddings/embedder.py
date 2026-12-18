@@ -89,3 +89,14 @@ class CodeEmbedder:
         doc = f"\nDocstring: {cls.docstring}" if cls.docstring else ""
         methods = f"\nMethods: {', '.join(m.name for m in cls.methods)}" if cls.methods else ""
         return f"Class: {cls.name} in {cls.file_path}{bases}{doc}{methods}"
+
+    @staticmethod
+    def format_file_chunk(chunk: dict[str, Any]) -> str:
+        """Formats a config, doc, or text file chunk for semantic encoding."""
+        file_type = chunk.get("file_type", "text")
+        language = chunk.get("language", "text")
+        return (
+            f"File ({file_type} / {language}): {chunk['file_path']} "
+            f"(lines {chunk['start_line']}-{chunk['end_line']})\n"
+            f"Content:\n{chunk['source']}"
+        )

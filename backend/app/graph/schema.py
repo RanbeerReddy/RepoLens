@@ -10,6 +10,8 @@ SCHEMA_STATEMENTS = [
     "CREATE CONSTRAINT file_id_unique IF NOT EXISTS FOR (f:File) REQUIRE f.id IS UNIQUE",
     "CREATE CONSTRAINT class_id_unique IF NOT EXISTS FOR (c:Class) REQUIRE c.id IS UNIQUE",
     "CREATE CONSTRAINT func_id_unique IF NOT EXISTS FOR (fn:Function) REQUIRE fn.id IS UNIQUE",
+    "CREATE CONSTRAINT file_chunk_id_unique IF NOT EXISTS "
+    "FOR (ch:FileChunk) REQUIRE ch.id IS UNIQUE",
     # Fast lookup indexes
     "CREATE INDEX func_name_idx IF NOT EXISTS FOR (fn:Function) ON (fn.name)",
     "CREATE INDEX class_name_idx IF NOT EXISTS FOR (c:Class) ON (c.name)",
@@ -18,6 +20,11 @@ SCHEMA_STATEMENTS = [
     """
     CREATE VECTOR INDEX function_embedding_idx IF NOT EXISTS
     FOR (fn:Function) ON (fn.embedding)
+    OPTIONS {indexConfig: {`vector.dimensions`: 384, `vector.similarity_function`: 'cosine'}}
+    """,
+    """
+    CREATE VECTOR INDEX file_chunk_embedding_idx IF NOT EXISTS
+    FOR (ch:FileChunk) ON (ch.embedding)
     OPTIONS {indexConfig: {`vector.dimensions`: 384, `vector.similarity_function`: 'cosine'}}
     """,
 ]

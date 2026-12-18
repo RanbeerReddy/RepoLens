@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.core.ids import make_class_id, make_file_id, make_func_id, make_repo_id
-from app.core.store import build_call_graph
+from app.core.store import build_call_graph, build_file_chunks
 from app.graph.neo4j_client import Neo4jClient
 from app.parser.models import ParsedRepository
 
@@ -28,8 +28,27 @@ SET f.path = row.path,
     f.hash = row.hash,
     f.size_bytes = row.size_bytes,
     f.total_lines = row.total_lines,
+    f.file_type = row.file_type,
+    f.language = row.language,
     f.repo_id = row.repo_id
 MERGE (r)-[:CONTAINS]->(f)
+"""
+
+UNWIND_CHUNKS = """
+UNWIND $batch AS row
+MATCH (f:File {id: row.file_id})
+MERGE (ch:FileChunk {id: row.id})
+SET ch.name = row.name,
+    ch.qualified_name = row.qualified_name,
+    ch.file_path = row.file_path,
+    ch.start_line = row.start_line,
+    ch.end_line = row.end_line,
+    ch.signature = row.signature,
+    ch.source = row.source,
+    ch.file_type = row.file_type,
+    ch.language = row.language,
+    ch.repo_id = row.repo_id
+MERGE (f)-[:HAS_CHUNK]->(ch)
 """
 
 UNWIND_CLASSES = """
@@ -118,6 +137,8 @@ class GraphIngester:
                     "hash": f.file_hash,
                     "size_bytes": f.size_bytes,
                     "total_lines": f.total_lines,
+                    "file_type": f.file_type,
+                    "language": f.language,
                     "repo_id": r_id,
                 }
             )
@@ -177,6 +198,15 @@ class GraphIngester:
                     seen_calls=seen_calls,
                 )
 
+        chunks_batch = [
+            {
+                **chunk,
+                "file_id": make_file_id(r_id, chunk["file_path"]),
+                "repo_id": r_id,
+            }
+            for chunk in build_file_chunks(r_id, parsed_repo)
+        ]
+
         repo_data = {
             "id": r_id,
             "name": parsed_repo.repo_name,
@@ -190,6 +220,8 @@ class GraphIngester:
         self.client.execute_write(MERGE_REPO, {"repo": repo_data})
         if files_batch:
             self.client.execute_write(UNWIND_FILES, {"batch": files_batch})
+        if chunks_batch:
+            self.client.execute_write(UNWIND_CHUNKS, {"batch": chunks_batch})
         if classes_batch:
             self.client.execute_write(UNWIND_CLASSES, {"batch": classes_batch})
         if functions_batch:
@@ -201,6 +233,7 @@ class GraphIngester:
 
         return {
             "files": len(files_batch),
+            "file_chunks": len(chunks_batch),
             "classes": len(classes_batch),
             "functions": len(functions_batch),
             "calls": len(calls_batch),

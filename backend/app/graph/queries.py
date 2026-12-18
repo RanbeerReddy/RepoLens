@@ -46,7 +46,8 @@ DELETE_REPOSITORY = """
 MATCH (r:Repository {id: $repo_id})
 OPTIONAL MATCH (r)-[:CONTAINS]->(f:File)
 OPTIONAL MATCH (f)-[:DEFINES]->(entity)
-DETACH DELETE r, f, entity
+OPTIONAL MATCH (f)-[:HAS_CHUNK]->(chunk:FileChunk)
+DETACH DELETE r, f, entity, chunk
 """
 
 GET_REPO_OVERVIEW = """

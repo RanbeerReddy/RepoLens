@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.core.config import settings
-from app.core.ids import make_func_id
+from app.core.ids import make_chunk_id, make_func_id
 from app.parser.models import FunctionEntity, ParsedFile, ParsedRepository
 
 
@@ -130,7 +130,66 @@ def _func_entry(fid: str, fn: FunctionEntity, pf: ParsedFile) -> dict[str, Any]:
         "is_method": fn.is_method,
         "is_async": fn.is_async,
         "class_name": fn.class_name,
+        "entity_type": "function",
+        "language": "python",
     }
+
+
+def build_file_chunks(
+    repo_id: str,
+    parsed_repo: ParsedRepository,
+    chunk_lines: int = 60,
+    overlap: int = 10,
+) -> list[dict[str, Any]]:
+    """Splits non-Python config, doc, and text files into line-range chunks for search."""
+    chunks: list[dict[str, Any]] = []
+    step = max(1, chunk_lines - overlap)
+
+    for pf in parsed_repo.files:
+        if pf.file_type == "python":
+            continue
+        text = pf.content
+        if text is None:
+            abs_path = Path(parsed_repo.root_path) / pf.file_path
+            if abs_path.is_file():
+                try:
+                    text = abs_path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+        if not text or not text.strip():
+            continue
+
+        lines = text.splitlines()
+        total = len(lines)
+        start_idx = 0
+        while start_idx < total:
+            end_idx = min(total, start_idx + chunk_lines)
+            chunk_text = "\n".join(lines[start_idx:end_idx])
+            if chunk_text.strip():
+                start_line = start_idx + 1
+                end_line = end_idx
+                file_name = Path(pf.file_path).name
+                chunks.append(
+                    {
+                        "id": make_chunk_id(repo_id, pf.file_path, start_line, end_line),
+                        "name": file_name,
+                        "qualified_name": f"{pf.file_path}:{start_line}-{end_line}",
+                        "file_path": pf.file_path,
+                        "start_line": start_line,
+                        "end_line": end_line,
+                        "signature": f"{pf.file_type} ({pf.language})",
+                        "docstring": None,
+                        "source": chunk_text,
+                        "entity_type": "file",
+                        "file_type": pf.file_type,
+                        "language": pf.language,
+                    }
+                )
+            if end_idx >= total:
+                break
+            start_idx += step
+
+    return chunks
 
 
 def _build_import_symbol_map(
@@ -349,23 +408,31 @@ class RepoStore:
             return graph
 
     def get_search_candidates(self, repo_id: Optional[str] = None) -> list[dict[str, Any]]:
-        """Returns function candidate dicts (with embeddings if stored) for in-memory search."""
+        """Returns function and config/doc chunk dicts (with embeddings) for in-memory search."""
         repo_ids = [repo_id] if repo_id else list(self._repos.keys())
         candidates: list[dict[str, Any]] = []
         for rid in repo_ids:
             if not rid:
                 continue
-            graph = self.get_call_graph(rid)
-            if not graph:
-                continue
-            catalog, _, _ = graph
             embs = self.get_embeddings(rid)
-            for fid, entry in catalog.items():
-                item = dict(entry)
-                item["repo_id"] = rid
-                if fid in embs:
-                    item["embedding"] = embs[fid]
-                candidates.append(item)
+            graph = self.get_call_graph(rid)
+            if graph:
+                catalog, _, _ = graph
+                for fid, entry in catalog.items():
+                    item = dict(entry)
+                    item["repo_id"] = rid
+                    if fid in embs:
+                        item["embedding"] = embs[fid]
+                    candidates.append(item)
+
+            parsed = self.get_parsed(rid)
+            if parsed:
+                for chunk in build_file_chunks(rid, parsed):
+                    item = dict(chunk)
+                    item["repo_id"] = rid
+                    if chunk["id"] in embs:
+                        item["embedding"] = embs[chunk["id"]]
+                    candidates.append(item)
         return candidates
 
 
