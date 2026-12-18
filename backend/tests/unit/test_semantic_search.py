@@ -89,4 +89,4 @@ def test_search_neo4j_calls_vector_query():
     assert results[0].name == "connect_db"
     assert results[0].score == 0.88
     mock_embedder.embed_query.assert_called_once()
-    mock_client.execute_read.assert_called_once()
+    assert mock_client.execute_read.call_count == 2

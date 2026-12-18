@@ -73,3 +73,25 @@ def test_pipeline_convenience_methods(tmp_path: Path):
 
     json_output = IngestionPipeline.parse_to_json(tmp_path)
     assert '"name": "hello"' in json_output
+
+
+def test_pipeline_indexes_docs_and_configs_without_ast_errors(tmp_path: Path):
+    (tmp_path / "main.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Demo\nRun with `python main.py`.\n", encoding="utf-8")
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n  api:\n    port: 8080\n", encoding="utf-8"
+    )
+
+    pipeline = IngestionPipeline()
+    parsed_repo = pipeline.parse_repository(tmp_path, repo_name="mixed_repo")
+
+    assert parsed_repo.total_files == 3
+    assert parsed_repo.total_functions == 1
+    by_path = {f.file_path: f for f in parsed_repo.files}
+    assert by_path["main.py"].file_type == "python"
+    assert by_path["README.md"].file_type == "doc"
+    assert by_path["README.md"].language == "markdown"
+    assert by_path["README.md"].syntax_valid is True
+    assert "Demo" in (by_path["README.md"].content or "")
+    assert by_path["docker-compose.yml"].file_type == "config"
+    assert by_path["docker-compose.yml"].language == "yaml"

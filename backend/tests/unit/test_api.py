@@ -179,3 +179,57 @@ def test_upload_zip_repository():
 def test_register_invalid_directory():
     resp = client.post("/api/repositories", json={"path": "/nonexistent/path/12345"})
     assert resp.status_code == 400
+
+
+def test_docs_and_configs_searchable_and_in_graph(tmp_path: Path):
+    repo_dir = tmp_path / "mixed_repo"
+    repo_dir.mkdir()
+    (repo_dir / "main.py").write_text("def start_server():\n    return 8080\n", encoding="utf-8")
+    (repo_dir / "README.md").write_text(
+        "# Mixed Repo\nUses REDIS_URL for session caching.\n", encoding="utf-8"
+    )
+    (repo_dir / "config.yml").write_text("service:\n  port: 8080\n", encoding="utf-8")
+
+    with (
+        patch(
+            "app.embeddings.embedder.CodeEmbedder.embed_texts",
+            side_effect=lambda texts, batch_size=None: [[0.5, 0.5, 0.0] for _ in texts],
+        ),
+        patch(
+            "app.embeddings.embedder.CodeEmbedder.embed_query",
+            return_value=[0.5, 0.5, 0.0],
+        ),
+    ):
+        reg = client.post("/api/repositories", json={"path": str(repo_dir), "name": "mixed_repo"})
+        assert reg.status_code == 201
+        repo_id = reg.json()["id"]
+
+        ingest = client.post(f"/api/repositories/{repo_id}/ingest")
+        assert ingest.status_code == 200
+        assert ingest.json()["repository"]["total_files"] == 3
+        assert ingest.json()["stats"]["file_chunks"] >= 2
+
+        files = client.get(f"/api/repositories/{repo_id}/files").json()
+        assert set(files) == {"README.md", "config.yml", "main.py"}
+
+        readme_detail = client.get(f"/api/repositories/{repo_id}/files/README.md")
+        assert readme_detail.status_code == 200
+        assert readme_detail.json()["file_type"] == "doc"
+        assert readme_detail.json()["language"] == "markdown"
+        assert "REDIS_URL" in readme_detail.json()["source"]
+
+        graph = client.get(f"/api/repositories/{repo_id}/graph").json()
+        file_node_types = {
+            n["file_path"]: n["type"]
+            for n in graph["nodes"]
+            if n["type"] in {"file", "doc", "config", "text"}
+        }
+        assert file_node_types["README.md"] == "doc"
+        assert file_node_types["config.yml"] == "config"
+        assert file_node_types["main.py"] == "file"
+
+        search_hits = client.post(
+            f"/api/repositories/{repo_id}/search",
+            json={"query": "REDIS_URL", "limit": 5},
+        ).json()
+        assert any(h["file_path"] == "README.md" for h in search_hits)

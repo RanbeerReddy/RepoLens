@@ -20,6 +20,12 @@ MATCH (fn:Function {id: row.id})
 SET fn.embedding = row.embedding
 """
 
+UNWIND_STORE_CHUNK_EMBEDDINGS = """
+UNWIND $batch AS row
+MATCH (ch:FileChunk {id: row.id})
+SET ch.embedding = row.embedding
+"""
+
 VECTOR_SEARCH_QUERY = """
 CALL db.index.vector.queryNodes('function_embedding_idx', $limit, $query_embedding)
 YIELD node, score
@@ -33,6 +39,25 @@ RETURN node.id AS id,
        node.signature AS signature,
        node.docstring AS docstring,
        node.source AS source,
+       'python' AS language,
+       score
+ORDER BY score DESC
+"""
+
+CHUNK_VECTOR_SEARCH_QUERY = """
+CALL db.index.vector.queryNodes('file_chunk_embedding_idx', $limit, $query_embedding)
+YIELD node, score
+WHERE ($repo_id IS NULL OR node.repo_id = $repo_id)
+RETURN node.id AS id,
+       node.name AS name,
+       node.qualified_name AS qualified_name,
+       node.file_path AS file_path,
+       node.start_line AS start_line,
+       node.end_line AS end_line,
+       node.signature AS signature,
+       null AS docstring,
+       node.source AS source,
+       coalesce(node.language, 'text') AS language,
        score
 ORDER BY score DESC
 """
@@ -50,6 +75,7 @@ class SearchResult(BaseModel):
     signature: str
     docstring: Optional[str] = None
     source: str
+    language: str = "python"
     score: float = Field(description="Cosine similarity score (0.0 to 1.0)")
 
 
@@ -79,6 +105,16 @@ class SemanticSearchEngine:
         )
         return len(functions_with_embeddings)
 
+    def store_chunk_embeddings(self, chunks_with_embeddings: list[dict[str, Any]]) -> int:
+        """Stores precomputed embedding vectors on FileChunk nodes in Neo4j."""
+        if not self.client or not chunks_with_embeddings:
+            return 0
+        self.client.execute_write(
+            UNWIND_STORE_CHUNK_EMBEDDINGS,
+            {"batch": chunks_with_embeddings},
+        )
+        return len(chunks_with_embeddings)
+
     def search(
         self,
         query: str,
@@ -107,17 +143,33 @@ class SemanticSearchEngine:
             logger.warning("Embedding unavailable for semantic search: %s", err)
             return []
 
-        records = self.client.execute_read(
-            VECTOR_SEARCH_QUERY,
-            {
-                "limit": limit,
-                "query_embedding": query_vector,
-                "repo_id": repo_id,
-            },
+        records = list(
+            self.client.execute_read(
+                VECTOR_SEARCH_QUERY,
+                {
+                    "limit": limit,
+                    "query_embedding": query_vector,
+                    "repo_id": repo_id,
+                },
+            )
         )
+        try:
+            records.extend(
+                self.client.execute_read(
+                    CHUNK_VECTOR_SEARCH_QUERY,
+                    {
+                        "limit": limit,
+                        "query_embedding": query_vector,
+                        "repo_id": repo_id,
+                    },
+                )
+            )
+        except Exception as err:
+            logger.debug("FileChunk vector query skipped: %s", err)
 
-        return [
-            SearchResult(
+        by_id: dict[str, SearchResult] = {}
+        for r in records:
+            item = SearchResult(
                 id=r["id"],
                 name=r["name"],
                 qualified_name=r["qualified_name"],
@@ -127,10 +179,14 @@ class SemanticSearchEngine:
                 signature=r["signature"],
                 docstring=r.get("docstring"),
                 source=r["source"],
+                language=r.get("language") or "python",
                 score=float(r["score"]),
             )
-            for r in records
-        ]
+            if item.id not in by_id or item.score > by_id[item.id].score:
+                by_id[item.id] = item
+
+        results = sorted(by_id.values(), key=lambda r: r.score, reverse=True)
+        return results[:limit]
 
     @staticmethod
     def search_in_memory(
@@ -172,6 +228,7 @@ class SemanticSearchEngine:
                     signature=cand.get("signature", f"def {cand['name']}()"),
                     docstring=cand.get("docstring"),
                     source=cand.get("source", ""),
+                    language=cand.get("language", "python"),
                     score=sim,
                 )
             )

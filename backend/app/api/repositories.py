@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.core.ids import make_class_id, make_file_id, make_func_id, make_repo_id
-from app.core.store import get_store
+from app.core.store import build_file_chunks, get_store
 from app.embeddings.embedder import CodeEmbedder
 from app.graph.ingester import GraphIngester
 from app.graph.neo4j_client import Neo4jClient
@@ -265,7 +265,8 @@ def delete_repository(repo_id: str) -> dict[str, Any]:
                 "MATCH (r:Repository {id: $id}) "
                 "OPTIONAL MATCH (r)-[:CONTAINS]->(f:File) "
                 "OPTIONAL MATCH (f)-[:DEFINES]->(entity) "
-                "DETACH DELETE r, f, entity",
+                "OPTIONAL MATCH (f)-[:HAS_CHUNK]->(chunk:FileChunk) "
+                "DETACH DELETE r, f, entity, chunk",
                 {"id": repo_id},
             )
     finally:
@@ -326,18 +327,32 @@ def ingest_repository(repo_id: str) -> dict[str, Any]:
     # Generate embeddings (gracefully optional if model cannot be downloaded offline)
     embedder = CodeEmbedder()
     all_funcs = [fn for f in parsed_repo.files for fn in f.get_all_functions()]
+    file_chunks = build_file_chunks(repo_id, parsed_repo)
+    stats["file_chunks"] = len(file_chunks)
     func_embeddings: list[dict[str, Any]] = []
-    if all_funcs:
+    chunk_embeddings: list[dict[str, Any]] = []
+    emb_map: dict[str, list[float]] = {}
+
+    if all_funcs or file_chunks:
         try:
-            texts = [embedder.format_function(fn) for fn in all_funcs]
-            vectors = embedder.embed_texts(texts)
-            emb_map: dict[str, list[float]] = {}
-            for fn, vec in zip(all_funcs, vectors, strict=False):
-                fid = make_func_id(repo_id, fn.file_path, fn.class_name, fn.name)
-                emb_map[fid] = vec
-                func_embeddings.append({"id": fid, "embedding": vec})
+            if all_funcs:
+                texts = [embedder.format_function(fn) for fn in all_funcs]
+                vectors = embedder.embed_texts(texts)
+                for fn, vec in zip(all_funcs, vectors, strict=False):
+                    fid = make_func_id(repo_id, fn.file_path, fn.class_name, fn.name)
+                    emb_map[fid] = vec
+                    func_embeddings.append({"id": fid, "embedding": vec})
+
+            if file_chunks:
+                chunk_texts = [embedder.format_file_chunk(ch) for ch in file_chunks]
+                chunk_vectors = embedder.embed_texts(chunk_texts)
+                for ch, vec in zip(file_chunks, chunk_vectors, strict=False):
+                    emb_map[ch["id"]] = vec
+                    chunk_embeddings.append({"id": ch["id"], "embedding": vec})
+
             store.save_embeddings(repo_id, emb_map)
             stats["embedded_functions"] = len(func_embeddings)
+            stats["embedded_chunks"] = len(chunk_embeddings)
             stats["embeddings_available"] = True
         except Exception as err:
             logger.warning("Skipping embeddings generation during ingest: %s", err)
@@ -351,10 +366,13 @@ def ingest_repository(repo_id: str) -> dict[str, Any]:
             graph_stats = ingester.ingest_repository(parsed_repo, repo_id=repo_id)
             stats.update({"neo4j_online": True, **graph_stats})
 
+            search_engine = SemanticSearchEngine(client=neo4j, embedder=embedder, store=store)
             if func_embeddings:
-                search_engine = SemanticSearchEngine(client=neo4j, embedder=embedder, store=store)
                 stored_count = search_engine.store_function_embeddings(func_embeddings)
                 stats["embedded_functions"] = stored_count
+            if chunk_embeddings:
+                stored_chunks = search_engine.store_chunk_embeddings(chunk_embeddings)
+                stats["embedded_chunks"] = stored_chunks
     finally:
         neo4j.close()
 
@@ -379,11 +397,15 @@ def get_file_details(repo_id: str, file_path: str) -> dict[str, Any]:
 
     abs_path = Path(parsed_repo.root_path) / clean_path
     source_text = (
-        abs_path.read_text(encoding="utf-8", errors="replace") if abs_path.is_file() else ""
+        abs_path.read_text(encoding="utf-8", errors="replace")
+        if abs_path.is_file()
+        else (target_file.content or "")
     )
 
     return {
         "file_path": target_file.file_path,
+        "file_type": target_file.file_type,
+        "language": target_file.language,
         "total_lines": target_file.total_lines,
         "docstring": target_file.docstring,
         "source": source_text,
@@ -487,10 +509,11 @@ def get_graph_data(
 
     for f in parsed_repo.files:
         file_nid = make_file_id(repo_id, f.file_path)
+        node_type = "file" if f.file_type == "python" else f.file_type
         add_node(
             file_nid,
             f.file_path.split("/")[-1],
-            "file",
+            node_type,
             file_path=f.file_path,
             qualified_name=f.file_path,
         )

@@ -19,6 +19,7 @@ WHERE ($repo_id IS NULL OR fn.repo_id = $repo_id)
     OR toLower(fn.qualified_name) CONTAINS toLower($term)
     OR toLower(coalesce(fn.docstring, '')) CONTAINS toLower($term)
     OR toLower(coalesce(fn.file_path, '')) CONTAINS toLower($term)
+    OR toLower(coalesce(fn.source, '')) CONTAINS toLower($term)
   )
 RETURN fn.id AS id,
        fn.name AS name,
@@ -28,7 +29,29 @@ RETURN fn.id AS id,
        fn.end_line AS end_line,
        fn.signature AS signature,
        fn.docstring AS docstring,
-       fn.source AS source
+       fn.source AS source,
+       'python' AS language
+LIMIT $limit
+"""
+
+CHUNK_KEYWORD_SEARCH_QUERY = """
+MATCH (ch:FileChunk)
+WHERE ($repo_id IS NULL OR ch.repo_id = $repo_id)
+  AND (
+    toLower(ch.name) CONTAINS toLower($term)
+    OR toLower(ch.file_path) CONTAINS toLower($term)
+    OR toLower(coalesce(ch.source, '')) CONTAINS toLower($term)
+  )
+RETURN ch.id AS id,
+       ch.name AS name,
+       ch.qualified_name AS qualified_name,
+       ch.file_path AS file_path,
+       ch.start_line AS start_line,
+       ch.end_line AS end_line,
+       ch.signature AS signature,
+       null AS docstring,
+       ch.source AS source,
+       coalesce(ch.language, 'text') AS language
 LIMIT $limit
 """
 
@@ -45,6 +68,7 @@ class KeywordResult(BaseModel):
     signature: str
     docstring: Optional[str] = None
     source: str
+    language: str = "python"
     score: float
 
 
@@ -77,10 +101,22 @@ class KeywordSearchEngine:
 
         results_map: dict[str, KeywordResult] = {}
         for term in terms:
-            records = self.client.execute_read(
-                KEYWORD_SEARCH_QUERY,
-                {"term": term, "limit": limit, "repo_id": repo_id},
+            records = list(
+                self.client.execute_read(
+                    KEYWORD_SEARCH_QUERY,
+                    {"term": term, "limit": limit, "repo_id": repo_id},
+                )
             )
+            try:
+                records.extend(
+                    self.client.execute_read(
+                        CHUNK_KEYWORD_SEARCH_QUERY,
+                        {"term": term, "limit": limit, "repo_id": repo_id},
+                    )
+                )
+            except Exception:
+                pass
+
             for r in records:
                 score = self._compute_score(
                     term,
@@ -88,6 +124,7 @@ class KeywordSearchEngine:
                     r["qualified_name"],
                     r.get("docstring") or "",
                     r.get("file_path") or "",
+                    r.get("source") or "",
                 )
                 if r["id"] not in results_map or score > results_map[r["id"]].score:
                     results_map[r["id"]] = KeywordResult(
@@ -100,6 +137,7 @@ class KeywordSearchEngine:
                         signature=r["signature"],
                         docstring=r.get("docstring"),
                         source=r["source"],
+                        language=r.get("language") or "python",
                         score=score,
                     )
 
@@ -149,6 +187,7 @@ class KeywordSearchEngine:
                         signature=cand.get("signature", f"def {cand['name']}()"),
                         docstring=cand.get("docstring"),
                         source=cand.get("source", ""),
+                        language=cand.get("language", "python"),
                         score=round(combined, 4),
                     )
                 )

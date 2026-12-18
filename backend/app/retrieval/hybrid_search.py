@@ -25,6 +25,7 @@ class HybridSearchResult(BaseModel):
     signature: str
     docstring: Optional[str] = None
     source: str
+    language: str = "python"
     final_score: float = Field(description="Combined ranking score")
     semantic_score: float = 0.0
     keyword_score: float = 0.0
@@ -120,6 +121,7 @@ class HybridSearchEngine:
                     signature=ent.signature,
                     docstring=ent.docstring,
                     source=ent.source,
+                    language=getattr(ent, "language", "python"),
                     final_score=round(final_score, 4),
                     semantic_score=round(s_score, 4),
                     keyword_score=round(k_score, 4),
@@ -147,7 +149,8 @@ class HybridSearchEngine:
             loc = f"{res.file_path}:{res.start_line}-{res.end_line}"
             header = f"### Source {idx}: {loc} ({res.qualified_name})"
             meta = f"Score: {res.final_score:.2f} | Evidence: {reasons_str}"
-            code_block = f"```python\n{res.source}\n```"
+            lang = res.language or "text"
+            code_block = f"```{lang}\n{res.source}\n```"
             snippets.append(f"{header}\n{meta}\n{code_block}")
 
         return "\n\n".join(snippets)
