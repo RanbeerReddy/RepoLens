@@ -64,3 +64,17 @@ code, pre {
   color: #f87171;
   border: 1px solid rgba(239, 68, 68, 0.3);
 }
+
+/* React Flow dark controls */
+.react-flow__controls-button {
+  background-color: #0f172a !important;
+  border-bottom: 1px solid #1e293b !important;
+  color: #cbd5e1 !important;
+  fill: #cbd5e1 !important;
+}
+.react-flow__controls-button:hover {
+  background-color: #1e293b !important;
+}
+.react-flow__attribution {
+  display: none;
+}

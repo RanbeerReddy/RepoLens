@@ -21,13 +21,16 @@ export interface FileDetails {
     start_line: number;
   }>;
   classes: Array<{
+    id?: string;
     name: string;
+    qualified_name?: string;
     start_line: number;
     end_line: number;
     bases: string[];
     docstring: string | null;
   }>;
   functions: Array<{
+    id?: string;
     name: string;
     qualified_name: string;
     signature: string;
@@ -36,8 +39,22 @@ export interface FileDetails {
     end_line: number;
     calls: string[];
     is_method: boolean;
+    is_async?: boolean;
     class_name: string | null;
   }>;
+}
+
+export interface SymbolItem {
+  id: string;
+  name: string;
+  qualified_name: string;
+  kind: "class" | "function" | "method";
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  signature?: string;
+  docstring?: string | null;
+  class_name?: string | null;
 }
 
 export interface SearchResult {
@@ -51,6 +68,9 @@ export interface SearchResult {
   docstring: string | null;
   source: string;
   final_score: number;
+  semantic_score?: number;
+  keyword_score?: number;
+  graph_score?: number;
   reasons: string[];
 }
 
@@ -104,6 +124,9 @@ export interface GraphNode {
   label: string;
   type: "file" | "class" | "function";
   file_path?: string;
+  qualified_name?: string;
+  start_line?: number | null;
+  end_line?: number | null;
 }
 
 export interface GraphEdge {
