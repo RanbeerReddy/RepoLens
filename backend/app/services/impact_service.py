@@ -7,11 +7,13 @@ generating an evidence-based risk assessment.
 
 from __future__ import annotations
 
+from collections import deque
 from enum import Enum
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
+from app.core.store import RepoStore, get_store
 from app.graph.neo4j_client import Neo4jClient
 from app.llm.vllm_client import LLMError, VLLMClient
 
@@ -59,7 +61,11 @@ class ImpactReport(BaseModel):
 
 REVERSE_CALLERS_QUERY = """
 MATCH path = (caller:Function)-[:CALLS*1..3]->(target:Function)
-WHERE (target.id = $func_identifier OR target.name = $func_identifier)
+WHERE (
+    target.id = $func_identifier
+    OR target.qualified_name = $func_identifier
+    OR target.name = $func_identifier
+)
   AND ($repo_id IS NULL OR target.repo_id = $repo_id)
 RETURN [n IN nodes(path) | {
     id: n.id,
@@ -76,7 +82,11 @@ ORDER BY depth ASC
 
 CALLEES_QUERY = """
 MATCH (target:Function)-[:CALLS]->(callee:Function)
-WHERE (target.id = $func_identifier OR target.name = $func_identifier)
+WHERE (
+    target.id = $func_identifier
+    OR target.qualified_name = $func_identifier
+    OR target.name = $func_identifier
+)
   AND ($repo_id IS NULL OR target.repo_id = $repo_id)
 RETURN DISTINCT callee.id AS id,
        callee.name AS name,
@@ -90,7 +100,11 @@ ORDER BY callee.file_path, callee.start_line
 
 TARGET_DETAILS_QUERY = """
 MATCH (target:Function)
-WHERE (target.id = $func_identifier OR target.name = $func_identifier)
+WHERE (
+    target.id = $func_identifier
+    OR target.qualified_name = $func_identifier
+    OR target.name = $func_identifier
+)
   AND ($repo_id IS NULL OR target.repo_id = $repo_id)
 RETURN target.id AS id,
        target.name AS name,
@@ -107,9 +121,11 @@ class ImpactService:
         self,
         neo4j_client: Optional[Neo4jClient] = None,
         llm_client: Optional[VLLMClient] = None,
+        store: Optional[RepoStore] = None,
     ) -> None:
         self.client = neo4j_client
         self.llm_client = llm_client or VLLMClient()
+        self.store = store
 
     def analyze_impact(
         self,
@@ -118,7 +134,17 @@ class ImpactService:
     ) -> ImpactReport:
         """
         Executes reverse call graph traversal and returns structured impact report.
+        Uses Neo4j when available, or persisted AST call graph when offline.
         """
+        if self.client:
+            return self._analyze_via_neo4j(function_identifier, repo_id)
+        return self._analyze_via_store(function_identifier, repo_id)
+
+    def _analyze_via_neo4j(
+        self,
+        function_identifier: str,
+        repo_id: Optional[str],
+    ) -> ImpactReport:
         target_info = self._get_target_info(function_identifier, repo_id)
         target_name = target_info.get("name", function_identifier)
         target_qual = target_info.get("qualified_name", target_name)
@@ -129,25 +155,133 @@ class ImpactService:
         dependency_paths: list[str] = []
         seen_caller_ids: set[str] = set()
 
-        if self.client:
-            records = self.client.execute_read(
-                REVERSE_CALLERS_QUERY,
-                {"func_identifier": function_identifier, "repo_id": repo_id},
-            )
-            for r in records:
-                nodes = r["path_nodes"]
-                depth = r["depth"]
-                caller_node = nodes[0]  # Originating caller
+        assert self.client is not None
+        records = self.client.execute_read(
+            REVERSE_CALLERS_QUERY,
+            {"func_identifier": function_identifier, "repo_id": repo_id},
+        )
+        for r in records:
+            nodes = r["path_nodes"]
+            depth = r["depth"]
+            caller_node = nodes[0]
 
-                # Build readable path string: foo() -> bar() -> target()
-                chain = " -> ".join(f"{n['name']}()" for n in nodes)
+            chain = " -> ".join(f"{n['name']}()" for n in nodes)
+            if chain not in dependency_paths:
+                dependency_paths.append(chain)
+
+            if caller_node["id"] not in seen_caller_ids and caller_node["id"] != target_info.get(
+                "id"
+            ):
+                seen_caller_ids.add(caller_node["id"])
+                dep = DependentEntity(
+                    id=caller_node["id"],
+                    name=caller_node["name"],
+                    qualified_name=caller_node["qualified_name"],
+                    file_path=caller_node["file_path"],
+                    start_line=caller_node["start_line"],
+                    end_line=caller_node["end_line"],
+                    depth=depth,
+                    is_method=caller_node.get("is_method", False),
+                )
+                if depth == 1:
+                    direct_callers.append(dep)
+                else:
+                    indirect_callers.append(dep)
+
+        callees: list[DependentEntity] = []
+        callee_records = self.client.execute_read(
+            CALLEES_QUERY,
+            {"func_identifier": function_identifier, "repo_id": repo_id},
+        )
+        for cr in callee_records:
+            callees.append(
+                DependentEntity(
+                    id=cr["id"],
+                    name=cr["name"],
+                    qualified_name=cr["qualified_name"],
+                    file_path=cr["file_path"],
+                    start_line=cr["start_line"],
+                    end_line=cr["end_line"],
+                    depth=1,
+                    is_method=cr.get("is_method", False),
+                )
+            )
+
+        return self._build_report(
+            target_name=target_name,
+            target_qual=target_qual,
+            target_file=target_file,
+            direct_callers=direct_callers,
+            indirect_callers=indirect_callers,
+            callees=callees,
+            dependency_paths=dependency_paths,
+        )
+
+    def _analyze_via_store(
+        self,
+        function_identifier: str,
+        repo_id: Optional[str],
+    ) -> ImpactReport:
+        store = self.store or get_store()
+        repo_ids = [repo_id] if repo_id else [r["id"] for r in store.list_repos()]
+
+        matched_target: Optional[dict[str, Any]] = None
+        matched_graph: Optional[
+            tuple[dict[str, dict[str, Any]], dict[str, list[str]], dict[str, list[str]]]
+        ] = None
+
+        for rid in repo_ids:
+            if not rid:
+                continue
+            graph = store.get_call_graph(rid)
+            if not graph:
+                continue
+            catalog, _, _ = graph
+            cand = self._find_in_catalog(catalog, function_identifier)
+            if cand:
+                matched_target = cand
+                matched_graph = graph
+                break
+
+        if not matched_target or not matched_graph:
+            return self._build_report(
+                target_name=function_identifier,
+                target_qual=function_identifier,
+                target_file="unknown",
+                direct_callers=[],
+                indirect_callers=[],
+                callees=[],
+                dependency_paths=[],
+            )
+
+        catalog, forward, reverse = matched_graph
+        target_id = matched_target["id"]
+
+        direct_callers: list[DependentEntity] = []
+        indirect_callers: list[DependentEntity] = []
+        dependency_paths: list[str] = []
+        seen_callers: set[str] = {target_id}
+
+        # BFS up to depth 3 upstream callers
+        queue: deque[tuple[str, int, list[dict[str, Any]]]] = deque(
+            [(target_id, 0, [matched_target])]
+        )
+        while queue:
+            cur_id, depth, path_nodes = queue.popleft()
+            if depth >= 3:
+                continue
+            for caller_id in reverse.get(cur_id, []):
+                if caller_id not in catalog:
+                    continue
+                caller_node = catalog[caller_id]
+                new_path = [caller_node, *path_nodes]
+                new_depth = depth + 1
+                chain = " -> ".join(f"{n['name']}()" for n in new_path)
                 if chain not in dependency_paths:
                     dependency_paths.append(chain)
 
-                if caller_node["id"] not in seen_caller_ids and caller_node[
-                    "id"
-                ] != target_info.get("id"):
-                    seen_caller_ids.add(caller_node["id"])
+                if caller_id not in seen_callers:
+                    seen_callers.add(caller_id)
                     dep = DependentEntity(
                         id=caller_node["id"],
                         name=caller_node["name"],
@@ -155,53 +289,82 @@ class ImpactService:
                         file_path=caller_node["file_path"],
                         start_line=caller_node["start_line"],
                         end_line=caller_node["end_line"],
-                        depth=depth,
+                        depth=new_depth,
                         is_method=caller_node.get("is_method", False),
                     )
-                    if depth == 1:
+                    if new_depth == 1:
                         direct_callers.append(dep)
                     else:
                         indirect_callers.append(dep)
+                    queue.append((caller_id, new_depth, new_path))
 
-        # Callee lookup
-        callees: list[DependentEntity] = []
-        if self.client:
-            callee_records = self.client.execute_read(
-                CALLEES_QUERY,
-                {"func_identifier": function_identifier, "repo_id": repo_id},
+        callees = [
+            DependentEntity(
+                id=catalog[cid]["id"],
+                name=catalog[cid]["name"],
+                qualified_name=catalog[cid]["qualified_name"],
+                file_path=catalog[cid]["file_path"],
+                start_line=catalog[cid]["start_line"],
+                end_line=catalog[cid]["end_line"],
+                depth=1,
+                is_method=catalog[cid].get("is_method", False),
             )
-            for cr in callee_records:
-                callees.append(
-                    DependentEntity(
-                        id=cr["id"],
-                        name=cr["name"],
-                        qualified_name=cr["qualified_name"],
-                        file_path=cr["file_path"],
-                        start_line=cr["start_line"],
-                        end_line=cr["end_line"],
-                        depth=1,
-                        is_method=cr.get("is_method", False),
-                    )
-                )
+            for cid in forward.get(target_id, [])
+            if cid in catalog
+        ]
 
-        # Compute affected files and tests
+        return self._build_report(
+            target_name=matched_target["name"],
+            target_qual=matched_target["qualified_name"],
+            target_file=matched_target["file_path"],
+            direct_callers=direct_callers,
+            indirect_callers=indirect_callers,
+            callees=callees,
+            dependency_paths=dependency_paths,
+        )
+
+    @staticmethod
+    def _find_in_catalog(
+        catalog: dict[str, dict[str, Any]], identifier: str
+    ) -> Optional[dict[str, Any]]:
+        if identifier in catalog:
+            return catalog[identifier]
+        for entry in catalog.values():
+            if entry["qualified_name"] == identifier:
+                return entry
+        for entry in catalog.values():
+            if entry["name"] == identifier:
+                return entry
+        return None
+
+    def _build_report(
+        self,
+        *,
+        target_name: str,
+        target_qual: str,
+        target_file: str,
+        direct_callers: list[DependentEntity],
+        indirect_callers: list[DependentEntity],
+        callees: list[DependentEntity],
+        dependency_paths: list[str],
+    ) -> ImpactReport:
         all_callers = direct_callers + indirect_callers
         affected_files = sorted({c.file_path for c in all_callers if c.file_path})
         if target_file != "unknown" and target_file not in affected_files:
             affected_files.insert(0, target_file)
 
         relevant_tests = [
-            f for f in affected_files if "test" in f.lower() or f.startswith("tests/")
+            f
+            for f in affected_files
+            if "test" in f.lower() or f.startswith("tests/") or "/tests/" in f.lower()
         ]
 
-        # Heuristic impact classification
         impact_level, rationale = self._classify_impact(
             direct_count=len(direct_callers),
             indirect_count=len(indirect_callers),
             module_count=len(affected_files),
         )
 
-        # LLM Summary Generation
         summary, llm_used = self._generate_summary(
             target_name=target_name,
             target_file=target_file,
@@ -305,7 +468,6 @@ class ImpactService:
             summary = self.llm_client.generate(prompt)
             return summary, True
         except LLMError:
-            # Deterministic fallback when LLM is offline
             fallback = (
                 f"Modifying '{target_name}()' carries {impact_level.value.lower()} impact. "
                 f"{rationale} "

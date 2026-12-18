@@ -22,20 +22,22 @@ class VLLMClient:
         base_url: Optional[str] = None,
         model: Optional[str] = None,
         api_key: Optional[str] = None,
-        timeout: float = 30.0,
-        temperature: float = 0.1,
+        timeout: Optional[float] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
     ) -> None:
         self.base_url = (base_url or settings.llm_base_url).rstrip("/")
         self.model = model or settings.llm_model
         self.api_key = api_key or settings.llm_api_key
-        self.timeout = timeout
-        self.temperature = temperature
+        self.timeout = timeout if timeout is not None else settings.llm_timeout
+        self.temperature = temperature if temperature is not None else settings.llm_temperature
+        self.max_tokens = max_tokens if max_tokens is not None else settings.llm_max_tokens
 
     def generate(
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
-        max_tokens: int = 1024,
+        max_tokens: Optional[int] = None,
     ) -> str:
         """Sends chat completion request to vLLM endpoint and returns generated response."""
         url = f"{self.base_url}/chat/completions"
@@ -50,7 +52,7 @@ class VLLMClient:
                 {"role": "user", "content": prompt},
             ],
             "temperature": self.temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": max_tokens if max_tokens is not None else self.max_tokens,
         }
 
         try:
@@ -71,7 +73,7 @@ class VLLMClient:
         url = f"{self.base_url}/models"
         headers = {"Authorization": f"Bearer {self.api_key}"}
         try:
-            with httpx.Client(timeout=3.0) as client:
+            with httpx.Client(timeout=1.0) as client:
                 res = client.get(url, headers=headers)
                 return res.status_code == 200
         except Exception:

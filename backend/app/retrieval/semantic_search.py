@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 import numpy as np
 from pydantic import BaseModel, Field
 
+from app.core.store import RepoStore, get_store
 from app.embeddings.embedder import CodeEmbedder
 from app.graph.neo4j_client import Neo4jClient
+
+logger = logging.getLogger(__name__)
 
 UNWIND_STORE_EMBEDDINGS = """
 UNWIND $batch AS row
@@ -56,9 +60,11 @@ class SemanticSearchEngine:
         self,
         client: Optional[Neo4jClient] = None,
         embedder: Optional[CodeEmbedder] = None,
+        store: Optional[RepoStore] = None,
     ) -> None:
         self.client = client
         self.embedder = embedder or CodeEmbedder()
+        self.store = store
 
     def store_function_embeddings(self, functions_with_embeddings: list[dict[str, Any]]) -> int:
         """
@@ -80,10 +86,25 @@ class SemanticSearchEngine:
         repo_id: Optional[str] = None,
     ) -> list[SearchResult]:
         """
-        Executes semantic search against Neo4j vector index.
+        Executes semantic search against Neo4j vector index, or in-memory persisted vectors
+        when Neo4j is offline.
         """
-        query_vector = self.embedder.embed_query(query)
         if not self.client:
+            store = self.store or get_store()
+            candidates = store.get_search_candidates(repo_id=repo_id)
+            if not any("embedding" in c for c in candidates):
+                return []
+            try:
+                query_vector = self.embedder.embed_query(query)
+            except Exception as err:
+                logger.warning("Embedding unavailable for offline semantic search: %s", err)
+                return []
+            return self.search_in_memory(query_vector, candidates, limit=limit)
+
+        try:
+            query_vector = self.embedder.embed_query(query)
+        except Exception as err:
+            logger.warning("Embedding unavailable for semantic search: %s", err)
             return []
 
         records = self.client.execute_read(
@@ -118,42 +139,42 @@ class SemanticSearchEngine:
         limit: int = 10,
     ) -> list[SearchResult]:
         """
-        In-memory cosine similarity search over local candidate embeddings.
-        Used for unit tests, local evaluation, or fallback when Neo4j vector index is offline.
+        In-memory numpy cosine similarity fallback for offline mode or testing.
+        Each candidate dict must have an 'embedding' key.
         """
-        if not candidates:
+        if not candidates or not query_vector:
             return []
 
-        matrix = np.array([c["embedding"] for c in candidates], dtype=np.float32)
-        q = np.array(query_vector, dtype=np.float32)
-
-        # Dot product of normalized vectors equals cosine similarity
-        norm_matrix = np.linalg.norm(matrix, axis=1, keepdims=True)
-        norm_q = np.linalg.norm(q)
-        if norm_q == 0:
+        q_vec = np.array(query_vector, dtype=np.float32)
+        q_norm = np.linalg.norm(q_vec)
+        if q_norm == 0:
             return []
+        q_vec = q_vec / q_norm
 
-        matrix_norm = matrix / np.maximum(norm_matrix, 1e-9)
-        q_norm = q / norm_q
-        scores = np.dot(matrix_norm, q_norm)
-
-        top_indices = np.argsort(scores)[::-1][:limit]
-
-        results: list[SearchResult] = []
-        for idx in top_indices:
-            cand = candidates[idx]
-            results.append(
+        scored: list[SearchResult] = []
+        for cand in candidates:
+            emb = cand.get("embedding")
+            if not emb:
+                continue
+            c_vec = np.array(emb, dtype=np.float32)
+            c_norm = np.linalg.norm(c_vec)
+            if c_norm == 0:
+                continue
+            sim = float(np.dot(q_vec, c_vec / c_norm))
+            scored.append(
                 SearchResult(
                     id=cand["id"],
                     name=cand["name"],
-                    qualified_name=cand["qualified_name"],
+                    qualified_name=cand.get("qualified_name", cand["name"]),
                     file_path=cand["file_path"],
                     start_line=cand["start_line"],
                     end_line=cand["end_line"],
-                    signature=cand["signature"],
+                    signature=cand.get("signature", f"def {cand['name']}()"),
                     docstring=cand.get("docstring"),
-                    source=cand["source"],
-                    score=float(scores[idx]),
+                    source=cand.get("source", ""),
+                    score=sim,
                 )
             )
-        return results
+
+        scored.sort(key=lambda r: r.score, reverse=True)
+        return scored[:limit]

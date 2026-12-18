@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel
 
+from app.core.store import RepoStore, get_store
 from app.graph.neo4j_client import Neo4jClient
 
 KEYWORD_SEARCH_QUERY = """
@@ -15,7 +16,9 @@ WHERE ($repo_id IS NULL OR fn.repo_id = $repo_id)
   AND (
     fn.name = $term
     OR toLower(fn.name) = toLower($term)
-    OR fn.qualified_name CONTAINS $term
+    OR toLower(fn.qualified_name) CONTAINS toLower($term)
+    OR toLower(coalesce(fn.docstring, '')) CONTAINS toLower($term)
+    OR toLower(coalesce(fn.file_path, '')) CONTAINS toLower($term)
   )
 RETURN fn.id AS id,
        fn.name AS name,
@@ -46,10 +49,15 @@ class KeywordResult(BaseModel):
 
 
 class KeywordSearchEngine:
-    """Finds code entities via exact identifier and substring matching."""
+    """Finds code entities via exact identifier, qualified name, and token matching."""
 
-    def __init__(self, client: Optional[Neo4jClient] = None) -> None:
+    def __init__(
+        self,
+        client: Optional[Neo4jClient] = None,
+        store: Optional[RepoStore] = None,
+    ) -> None:
         self.client = client
+        self.store = store
 
     def search(
         self,
@@ -57,10 +65,15 @@ class KeywordSearchEngine:
         limit: int = 10,
         repo_id: Optional[str] = None,
     ) -> list[KeywordResult]:
-        """Searches Neo4j for functions matching identifiers extracted from the query."""
+        """Searches Neo4j or local RepoStore for functions matching query terms."""
         terms = self._extract_identifiers(query)
-        if not terms or not self.client:
+        if not terms:
             return []
+
+        if not self.client:
+            store = self.store or get_store()
+            candidates = store.get_search_candidates(repo_id=repo_id)
+            return self.search_in_memory(query, candidates, limit=limit)
 
         results_map: dict[str, KeywordResult] = {}
         for term in terms:
@@ -69,7 +82,13 @@ class KeywordSearchEngine:
                 {"term": term, "limit": limit, "repo_id": repo_id},
             )
             for r in records:
-                score = self._compute_score(term, r["name"], r["qualified_name"])
+                score = self._compute_score(
+                    term,
+                    r["name"],
+                    r["qualified_name"],
+                    r.get("docstring") or "",
+                    r.get("file_path") or "",
+                )
                 if r["id"] not in results_map or score > results_map[r["id"]].score:
                     results_map[r["id"]] = KeywordResult(
                         id=r["id"],
@@ -101,14 +120,24 @@ class KeywordSearchEngine:
         results: list[KeywordResult] = []
         for cand in candidates:
             best_score = 0.0
+            matched_terms = 0
             for term in terms:
                 score = KeywordSearchEngine._compute_score(
-                    term, cand["name"], cand.get("qualified_name", "")
+                    term,
+                    cand["name"],
+                    cand.get("qualified_name", ""),
+                    cand.get("docstring") or "",
+                    cand.get("file_path") or "",
+                    cand.get("source") or "",
                 )
+                if score > 0.0:
+                    matched_terms += 1
                 if score > best_score:
                     best_score = score
 
             if best_score > 0.0:
+                # Slight multi-term boost capped at 1.0
+                combined = min(1.0, best_score + 0.05 * max(0, matched_terms - 1))
                 results.append(
                     KeywordResult(
                         id=cand["id"],
@@ -120,7 +149,7 @@ class KeywordSearchEngine:
                         signature=cand.get("signature", f"def {cand['name']}()"),
                         docstring=cand.get("docstring"),
                         source=cand.get("source", ""),
-                        score=best_score,
+                        score=round(combined, 4),
                     )
                 )
 
@@ -129,37 +158,73 @@ class KeywordSearchEngine:
 
     @staticmethod
     def _extract_identifiers(query: str) -> list[str]:
-        """Extracts valid Python identifiers and keywords from query string."""
-        raw_tokens = re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", query)
-        stopwords = {
-            "where",
-            "is",
+        """Extracts candidate identifiers and meaningful words from a natural query."""
+        stop_words = {
             "the",
+            "is",
             "in",
-            "how",
-            "what",
-            "does",
-            "do",
-            "to",
+            "at",
+            "of",
             "and",
             "or",
-            "of",
+            "to",
             "a",
             "an",
+            "how",
+            "does",
+            "where",
+            "what",
+            "which",
+            "who",
+            "why",
+            "when",
+            "are",
+            "for",
+            "with",
+            "this",
+            "that",
+            "from",
+            "defined",
+            "function",
+            "class",
+            "method",
+            "file",
+            "code",
+            "work",
+            "works",
+            "handled",
+            "dependencies",
+            "call",
+            "calls",
         }
-        return [t for t in raw_tokens if t.lower() not in stopwords]
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", query)
+        return [t for t in tokens if len(t) > 1 and t.lower() not in stop_words]
 
     @staticmethod
-    def _compute_score(term: str, name: str, qualified_name: str) -> float:
-        """Assigns normalized score based on match precision."""
+    def _compute_score(
+        term: str,
+        name: str,
+        qualified_name: str,
+        docstring: str = "",
+        file_path: str = "",
+        source: str = "",
+    ) -> float:
+        t_low = term.lower()
+        n_low = name.lower()
+        q_low = qualified_name.lower()
+
         if term == name:
             return 1.0
-        if term.lower() == name.lower():
+        if t_low == n_low:
             return 0.9
-        if term in qualified_name.split("."):
-            return 0.8
-        if term.lower() in name.lower():
-            return 0.6
-        if term.lower() in qualified_name.lower():
-            return 0.4
+        if t_low in n_low:
+            return 0.7
+        if t_low in q_low:
+            return 0.55
+        if docstring and t_low in docstring.lower():
+            return 0.45
+        if file_path and t_low in file_path.lower():
+            return 0.40
+        if source and t_low in source.lower():
+            return 0.30
         return 0.0

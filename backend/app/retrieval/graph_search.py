@@ -6,6 +6,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from app.core.store import RepoStore, get_store
 from app.graph.neo4j_client import Neo4jClient
 
 GRAPH_NEIGHBORS_QUERY = """
@@ -31,13 +32,18 @@ class GraphNeighbors(BaseModel):
 class GraphSearchEngine:
     """Enriches candidate entities with graph dependency topology."""
 
-    def __init__(self, client: Optional[Neo4jClient] = None) -> None:
+    def __init__(
+        self,
+        client: Optional[Neo4jClient] = None,
+        store: Optional[RepoStore] = None,
+    ) -> None:
         self.client = client
+        self.store = store
 
     def get_neighborhood(self, function_id: str) -> GraphNeighbors:
-        """Retrieves 1-hop callers and callees from Neo4j."""
+        """Retrieves 1-hop callers and callees from Neo4j or local RepoStore."""
         if not self.client:
-            return GraphNeighbors(function_id=function_id)
+            return self._neighborhood_from_store(function_id)
 
         records = self.client.execute_read(
             GRAPH_NEIGHBORS_QUERY,
@@ -68,6 +74,48 @@ class GraphSearchEngine:
             relationship_summary=summaries,
         )
 
+    def _neighborhood_from_store(self, function_id: str) -> GraphNeighbors:
+        store = self.store or get_store()
+        for repo in store.list_repos():
+            graph = store.get_call_graph(repo["id"])
+            if not graph:
+                continue
+            catalog, forward, reverse = graph
+            if function_id not in catalog:
+                continue
+            callers = [
+                {
+                    "id": cid,
+                    "name": catalog[cid]["name"],
+                    "file": catalog[cid]["file_path"],
+                }
+                for cid in reverse.get(function_id, [])
+                if cid in catalog
+            ]
+            callees = [
+                {
+                    "id": cid,
+                    "name": catalog[cid]["name"],
+                    "file": catalog[cid]["file_path"],
+                }
+                for cid in forward.get(function_id, [])
+                if cid in catalog
+            ]
+            summaries: list[str] = []
+            if callers:
+                summaries.append(f"Called by: {', '.join(c['name'] for c in callers[:3])}")
+            if callees:
+                summaries.append(f"Calls: {', '.join(c['name'] for c in callees[:3])}")
+            relevance = min(1.0, 0.3 * len(callers) + 0.2 * len(callees))
+            return GraphNeighbors(
+                function_id=function_id,
+                callers=callers,
+                callees=callees,
+                graph_relevance=relevance,
+                relationship_summary=summaries,
+            )
+        return GraphNeighbors(function_id=function_id)
+
     @staticmethod
     def get_neighborhood_in_memory(
         function_id: str,
@@ -75,11 +123,9 @@ class GraphSearchEngine:
         candidates_by_name: dict[str, str],  # name -> id
     ) -> GraphNeighbors:
         """In-memory graph neighborhood expansion for unit testing and offline mode."""
-        # Find callees
         callee_names = calls_graph.get(function_id, [])
         callees = [{"name": name, "id": candidates_by_name.get(name, "")} for name in callee_names]
 
-        # Find callers
         callers: list[dict[str, str]] = []
         for src_id, target_names in calls_graph.items():
             if any(name in function_id for name in target_names):

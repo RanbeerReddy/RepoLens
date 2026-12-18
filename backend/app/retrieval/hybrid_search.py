@@ -147,7 +147,7 @@ class HybridSearchEngine:
             loc = f"{res.file_path}:{res.start_line}-{res.end_line}"
             header = f"### Source {idx}: {loc} ({res.qualified_name})"
             meta = f"Score: {res.final_score:.2f} | Evidence: {reasons_str}"
-            code_block = f"```{res.source}\n```"
+            code_block = f"```python\n{res.source}\n```"
             snippets.append(f"{header}\n{meta}\n{code_block}")
 
         return "\n\n".join(snippets)
