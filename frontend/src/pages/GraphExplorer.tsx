@@ -60,6 +60,27 @@ const TYPE_STYLES: Record<
     text: "text-emerald-200",
     miniColor: "#10b981",
   },
+  config: {
+    border: "border-amber-500/50",
+    bg: "bg-slate-900/95",
+    badge: "text-amber-400 bg-amber-500/10",
+    text: "text-amber-200",
+    miniColor: "#f59e0b",
+  },
+  doc: {
+    border: "border-cyan-500/50",
+    bg: "bg-slate-900/95",
+    badge: "text-cyan-400 bg-cyan-500/10",
+    text: "text-cyan-200",
+    miniColor: "#06b6d4",
+  },
+  text: {
+    border: "border-slate-500/50",
+    bg: "bg-slate-900/95",
+    badge: "text-slate-300 bg-slate-500/15",
+    text: "text-slate-200",
+    miniColor: "#94a3b8",
+  },
 };
 
 const EDGE_COLORS: Record<string, string> = {
@@ -295,6 +316,14 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({
             <span className="flex items-center space-x-1 text-emerald-400">
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 inline-block" />
               <span>Function</span>
+            </span>
+            <span className="flex items-center space-x-1 text-amber-400">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-500 inline-block" />
+              <span>Config</span>
+            </span>
+            <span className="flex items-center space-x-1 text-cyan-400">
+              <span className="h-2.5 w-2.5 rounded-full bg-cyan-500 inline-block" />
+              <span>Doc</span>
             </span>
           </div>
         </div>

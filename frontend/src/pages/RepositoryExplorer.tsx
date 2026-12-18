@@ -106,7 +106,7 @@ export const RepositoryExplorer: React.FC<RepositoryExplorerProps> = ({
             />
           </div>
           <div className="text-[10px] text-slate-500 mt-2 px-1">
-            {filteredFiles.length} of {files.length} Python files
+            {filteredFiles.length} of {files.length} files
           </div>
         </div>
 
@@ -192,9 +192,32 @@ export const RepositoryExplorer: React.FC<RepositoryExplorerProps> = ({
         </div>
       </div>
 
-      {/* Right Sidebar: AST Symbol Inspector */}
+      {/* Right Sidebar: AST & File Inspector */}
       {fileDetails && (
         <div className="w-80 border-l border-slate-800 bg-[#0d1322] flex flex-col shrink-0 overflow-y-auto p-4 space-y-6">
+          {fileDetails.file_type && fileDetails.file_type !== "python" && (
+            <div className="p-3 bg-slate-900/80 border border-slate-800 rounded-lg text-xs text-slate-300 space-y-1.5">
+              <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                File Info
+              </span>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Category</span>
+                <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-mono text-[10px] uppercase">
+                  {fileDetails.file_type}
+                </span>
+              </div>
+              {fileDetails.language && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Format</span>
+                  <span className="font-mono text-slate-200">{fileDetails.language}</span>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500 pt-1">
+                Indexed into search and chat for full-text and semantic lookup.
+              </p>
+            </div>
+          )}
+
           {fileDetails.docstring && (
             <div className="p-3 bg-slate-900/80 border border-slate-800 rounded-lg text-xs text-slate-300">
               <span className="text-[10px] uppercase font-bold text-slate-500 block mb-1">

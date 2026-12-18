@@ -11,6 +11,8 @@ export interface Repository {
 
 export interface FileDetails {
   file_path: string;
+  file_type?: "python" | "doc" | "config" | "text" | string;
+  language?: string;
   total_lines: number;
   docstring: string | null;
   source: string;
@@ -122,7 +124,7 @@ export interface ImpactReport {
 export interface GraphNode {
   id: string;
   label: string;
-  type: "file" | "class" | "function";
+  type: "file" | "class" | "function" | "doc" | "config" | "text";
   file_path?: string;
   qualified_name?: string;
   start_line?: number | null;

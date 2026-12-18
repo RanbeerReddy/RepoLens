@@ -99,7 +99,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <FolderOpen className="h-12 w-12 text-indigo-400 mx-auto mb-4" />
         <h2 className="text-lg font-bold text-slate-100">Welcome to RepoLens</h2>
         <p className="text-xs text-slate-400 mt-2 mb-6 leading-relaxed">
-          Register a Python repository from a local path, Git URL, or .zip archive to inspect its AST, explore the interactive dependency graph, run blast-radius impact analysis, and ask grounded questions.
+          Register a repository from a local path, Git URL, or .zip archive to inspect its code, configs, and docs, explore the dependency graph, run blast-radius impact analysis, and ask grounded questions.
         </p>
         <button
           onClick={onOpenRegister}
@@ -113,7 +113,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }
 
   const statCards = [
-    { label: "Python Files", value: activeRepo.total_files, icon: FileCode, color: "text-blue-400" },
+    { label: "Indexed Files", value: activeRepo.total_files, icon: FileCode, color: "text-blue-400" },
     {
       label: "Functions & Methods",
       value: activeRepo.total_functions,
@@ -121,7 +121,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       color: "text-emerald-400",
     },
     { label: "Classes Defined", value: activeRepo.total_classes, icon: Boxes, color: "text-purple-400" },
-    { label: "Total Code Lines", value: activeRepo.total_lines, icon: Layers, color: "text-amber-400" },
+    { label: "Total Lines", value: activeRepo.total_lines, icon: Layers, color: "text-amber-400" },
   ];
 
   return (
