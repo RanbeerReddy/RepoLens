@@ -104,6 +104,19 @@ export interface DependentEntity {
   is_method: boolean;
 }
 
+export interface FunctionHotspot {
+  id: string;
+  name: string;
+  qualified_name: string;
+  file_path: string;
+  start_line: number;
+  end_line: number;
+  commits: number;
+  lines_changed: number;
+  last_modified: string;
+  depth: number;
+}
+
 export interface ImpactReport {
   target_function: string;
   target_qualified_name: string;
@@ -116,6 +129,9 @@ export interface ImpactReport {
   affected_files: string[];
   relevant_tests: string[];
   dependency_paths: string[];
+  hotspots?: FunctionHotspot[];
+  commits_analyzed?: number;
+  git_available?: boolean;
   analysis_summary: string;
   llm_used: boolean;
   disclaimer: string;

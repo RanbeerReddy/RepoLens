@@ -166,12 +166,13 @@ export async function askChat(
 
 export async function analyzeImpact(
   repoId: string,
-  functionName: string
+  functionName: string,
+  commitLimit = 50
 ): Promise<ImpactReport> {
   const res = await fetch(`${API_BASE}/repositories/${encodeURIComponent(repoId)}/impact`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ function_name: functionName }),
+    body: JSON.stringify({ function_name: functionName, commit_limit: commitLimit }),
   });
   if (!res.ok) {
     throw new Error(await extractError(res, "Impact analysis failed"));

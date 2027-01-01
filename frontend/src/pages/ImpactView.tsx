@@ -21,19 +21,20 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
   onNavigateToFile,
 }) => {
   const [functionName, setFunctionName] = useState(initialFunction || "");
+  const [commitLimit, setCommitLimit] = useState(50);
   const [symbols, setSymbols] = useState<SymbolItem[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [report, setReport] = useState<ImpactReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runAnalysis = async (target: string) => {
+  const runAnalysis = async (target: string, commits = commitLimit) => {
     const clean = target.trim();
     if (!clean) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await analyzeImpact(activeRepo.id, clean);
+      const res = await analyzeImpact(activeRepo.id, clean, commits);
       setReport(res);
     } catch (err: any) {
       setError(err.message || "Impact analysis failed");
@@ -125,6 +126,16 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
               </div>
             )}
           </div>
+          <select
+            value={commitLimit}
+            onChange={(e) => setCommitLimit(Number(e.target.value))}
+            className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-300 shrink-0"
+          >
+            <option value={25}>25 commits</option>
+            <option value={50}>50 commits</option>
+            <option value={100}>100 commits</option>
+            <option value={200}>200 commits</option>
+          </select>
           <button
             type="submit"
             disabled={loading || !functionName.trim()}
@@ -161,13 +172,12 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
 
             <div className="sm:text-right">
               <span
-                className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider inline-block ${
-                  report.impact_level === "LOW"
-                    ? "badge-low"
-                    : report.impact_level === "MEDIUM"
+                className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider inline-block ${report.impact_level === "LOW"
+                  ? "badge-low"
+                  : report.impact_level === "MEDIUM"
                     ? "badge-medium"
                     : "badge-high"
-                }`}
+                  }`}
               >
                 {report.impact_level} IMPACT
               </span>
@@ -257,11 +267,10 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
                     <button
                       key={file}
                       onClick={() => onNavigateToFile && onNavigateToFile(file)}
-                      className={`w-full text-left p-2 rounded border flex items-center justify-between transition-colors ${
-                        isTest
-                          ? "bg-amber-500/10 border-amber-500/20 text-amber-300 hover:bg-amber-500/20"
-                          : "bg-slate-900/80 border-slate-800 text-slate-300 hover:bg-slate-800"
-                      }`}
+                      className={`w-full text-left p-2 rounded border flex items-center justify-between transition-colors ${isTest
+                        ? "bg-amber-500/10 border-amber-500/20 text-amber-300 hover:bg-amber-500/20"
+                        : "bg-slate-900/80 border-slate-800 text-slate-300 hover:bg-slate-800"
+                        }`}
                     >
                       <div className="flex items-center space-x-2 min-w-0">
                         <FileCode className="h-3.5 w-3.5 shrink-0" />
@@ -300,6 +309,41 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
               )}
             </div>
           </div>
+
+          {/* Git Time-Machine Hotspots */}
+          {report.git_available && report.hotspots && report.hotspots.length > 0 && (
+            <div className="glass-panel p-5 rounded-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  Git Hotspots on Call Path ({report.hotspots.length})
+                </h3>
+                <span className="text-[11px] font-mono text-slate-500">
+                  last {report.commits_analyzed} commit(s)
+                </span>
+              </div>
+              <div className="space-y-1.5 font-mono text-xs">
+                {report.hotspots.map((h) => (
+                  <button
+                    key={h.id}
+                    onClick={() =>
+                      onNavigateToFile && onNavigateToFile(h.file_path, h.start_line, h.end_line)
+                    }
+                    className="w-full text-left p-2 bg-slate-900/80 hover:bg-slate-800 rounded border border-slate-800 flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-amber-300 font-semibold">{h.name}()</span>
+                      <span className="text-slate-500 text-[10px] ml-2 truncate">
+                        {h.file_path}:{h.start_line}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-300 shrink-0">
+                      {h.commits} commit(s) • ±{h.lines_changed} lines
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Dependency Chains */}
           {report.dependency_paths.length > 0 && (
