@@ -18,6 +18,7 @@ from app.core.store import RepoStore, get_store
 from app.graph.neo4j_client import Neo4jClient
 from app.graph.queries import GraphQueries
 from app.retrieval.hybrid_search import HybridSearchEngine
+from app.services.git_history import get_git_hotspots
 from app.services.impact_service import ImpactService
 
 LIST_REPOS_QUERY = """
@@ -223,14 +224,41 @@ def create_mcp_server(
     def impact_analysis(
         function_name: str,
         repo_id: Optional[str] = None,
+        commit_limit: int = 50,
     ) -> dict[str, Any]:
         """
-        Run static change impact analysis to assess breakages before modifying a function.
-        Returns impact level (LOW/MEDIUM/HIGH), dependents, affected files, tests, and summary.
+        Run static change impact analysis + git churn hotspots on the call path.
+        Returns impact level (LOW/MEDIUM/HIGH), dependents, affected files, tests, and hotspots.
         """
         svc = impact_svc or ImpactService(neo4j_client=_active_neo4j(), store=local_store)
-        report = svc.analyze_impact(function_name, repo_id=repo_id)
+        report = svc.analyze_impact(
+            function_name, repo_id=repo_id, commit_limit=commit_limit
+        )
         return report.model_dump()
+
+    @server.tool()
+    def git_hotspots(
+        repo_id: Optional[str] = None,
+        commits: int = 50,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """
+        Return the most frequently changed Python functions over the last N commits.
+        """
+        repos = local_store.list_repos()
+        target = local_store.get_repo(repo_id) if repo_id else (repos[0] if repos else None)
+        if not target:
+            return {"git_available": False, "commits_analyzed": 0, "hotspots": []}
+        graph = local_store.get_call_graph(target["id"])
+        funcs = list(graph[0].values()) if graph else []
+        hotspots, analyzed, git_ok = get_git_hotspots(
+            target["root_path"], funcs, commit_limit=commits, top_n=limit
+        )
+        return {
+            "git_available": git_ok,
+            "commits_analyzed": analyzed,
+            "hotspots": [h.model_dump() for h in hotspots],
+        }
 
     @server.tool()
     def explain_architecture(repo_id: Optional[str] = None) -> dict[str, Any]:

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app.core.store import RepoStore, get_store
 from app.graph.neo4j_client import Neo4jClient
 from app.llm.vllm_client import LLMError, VLLMClient
+from app.services.git_history import FunctionHotspot, get_git_hotspots
 
 
 class ImpactLevel(str, Enum):
@@ -51,6 +52,9 @@ class ImpactReport(BaseModel):
     affected_files: list[str] = Field(default_factory=list)
     relevant_tests: list[str] = Field(default_factory=list)
     dependency_paths: list[str] = Field(default_factory=list)
+    hotspots: list[FunctionHotspot] = Field(default_factory=list)
+    commits_analyzed: int = 0
+    git_available: bool = False
     analysis_summary: str
     llm_used: bool = True
     disclaimer: str = (
@@ -109,7 +113,9 @@ WHERE (
 RETURN target.id AS id,
        target.name AS name,
        target.qualified_name AS qualified_name,
-       target.file_path AS file_path
+       target.file_path AS file_path,
+       target.start_line AS start_line,
+       target.end_line AS end_line
 LIMIT 1
 """
 
@@ -131,19 +137,21 @@ class ImpactService:
         self,
         function_identifier: str,
         repo_id: Optional[str] = None,
+        commit_limit: int = 50,
     ) -> ImpactReport:
         """
         Executes reverse call graph traversal and returns structured impact report.
         Uses Neo4j when available, or persisted AST call graph when offline.
         """
         if self.client:
-            return self._analyze_via_neo4j(function_identifier, repo_id)
-        return self._analyze_via_store(function_identifier, repo_id)
+            return self._analyze_via_neo4j(function_identifier, repo_id, commit_limit)
+        return self._analyze_via_store(function_identifier, repo_id, commit_limit)
 
     def _analyze_via_neo4j(
         self,
         function_identifier: str,
         repo_id: Optional[str],
+        commit_limit: int = 50,
     ) -> ImpactReport:
         target_info = self._get_target_info(function_identifier, repo_id)
         target_name = target_info.get("name", function_identifier)
@@ -215,12 +223,16 @@ class ImpactService:
             indirect_callers=indirect_callers,
             callees=callees,
             dependency_paths=dependency_paths,
+            repo_id=repo_id,
+            target_entry=target_info if target_info.get("id") else None,
+            commit_limit=commit_limit,
         )
 
     def _analyze_via_store(
         self,
         function_identifier: str,
         repo_id: Optional[str],
+        commit_limit: int = 50,
     ) -> ImpactReport:
         store = self.store or get_store()
         repo_ids = [repo_id] if repo_id else [r["id"] for r in store.list_repos()]
@@ -321,6 +333,9 @@ class ImpactService:
             indirect_callers=indirect_callers,
             callees=callees,
             dependency_paths=dependency_paths,
+            repo_id=repo_id,
+            target_entry=matched_target,
+            commit_limit=commit_limit,
         )
 
     @staticmethod
@@ -347,6 +362,9 @@ class ImpactService:
         indirect_callers: list[DependentEntity],
         callees: list[DependentEntity],
         dependency_paths: list[str],
+        repo_id: Optional[str] = None,
+        target_entry: Optional[dict[str, Any]] = None,
+        commit_limit: int = 50,
     ) -> ImpactReport:
         all_callers = direct_callers + indirect_callers
         affected_files = sorted({c.file_path for c in all_callers if c.file_path})
@@ -358,6 +376,23 @@ class ImpactService:
             for f in affected_files
             if "test" in f.lower() or f.startswith("tests/") or "/tests/" in f.lower()
         ]
+
+        hotspots: list[FunctionHotspot] = []
+        commits_analyzed = 0
+        git_available = False
+        if repo_id:
+            repo = (self.store or get_store()).get_repo(repo_id)
+            repo_root = repo.get("root_path") if repo else None
+            path_funcs: list[dict[str, Any]] = []
+            if target_entry and target_entry.get("end_line"):
+                path_funcs.append({**target_entry, "depth": 0})
+            path_funcs.extend(c.model_dump() for c in all_callers)
+            if repo_root and path_funcs:
+                hotspots, commits_analyzed, git_available = get_git_hotspots(
+                    repo_root,
+                    path_funcs,
+                    commit_limit=commit_limit,
+                )
 
         impact_level, rationale = self._classify_impact(
             direct_count=len(direct_callers),
@@ -387,6 +422,9 @@ class ImpactService:
             affected_files=affected_files,
             relevant_tests=relevant_tests,
             dependency_paths=dependency_paths,
+            hotspots=hotspots,
+            commits_analyzed=commits_analyzed,
+            git_available=git_available,
             analysis_summary=summary,
             llm_used=llm_used,
         )

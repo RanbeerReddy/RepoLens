@@ -24,7 +24,9 @@ from app.ingestion.pipeline import IngestionPipeline
 from app.parser.models import ParsedRepository
 from app.retrieval.hybrid_search import HybridSearchEngine, HybridSearchResult
 from app.retrieval.semantic_search import SemanticSearchEngine
+from app.services.blood_bridge import fuzzy_rank
 from app.services.chat_service import ChatResponse, ChatService
+from app.services.git_history import get_git_hotspots
 from app.services.impact_service import ImpactReport, ImpactService
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,7 @@ class ChatRequest(BaseModel):
 
 class ImpactRequest(BaseModel):
     function_name: str
+    commit_limit: int = Field(default=50, ge=1, le=500)
 
 
 def _resolve_local_path(raw_path: str) -> Optional[Path]:
@@ -113,7 +116,7 @@ def register_repository(req: RegisterRepoRequest) -> dict[str, Any]:
             shutil.rmtree(clone_dest, ignore_errors=True)
         try:
             subprocess.run(
-                ["git", "clone", "--depth", "1", git_url, str(clone_dest)],
+                ["git", "clone", "--depth", "100", git_url, str(clone_dest)],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -417,43 +420,52 @@ def get_file_details(repo_id: str, file_path: str) -> dict[str, Any]:
 
 @router.get("/{repo_id}/symbols")
 def list_symbols(repo_id: str, query: str = Query(default="")) -> list[dict[str, Any]]:
-    """Lists functions and classes in the repository, with optional search filter."""
+    """Lists functions and classes, using Blood Smith-Waterman fuzzy ranking when available."""
     parsed_repo = _ensure_parsed(repo_id)
     symbols: list[dict[str, Any]] = []
-    q_low = query.lower().strip()
 
     for f in parsed_repo.files:
         for c in f.classes:
-            if not q_low or q_low in c.name.lower() or q_low in c.qualified_name.lower():
-                symbols.append(
-                    {
-                        "id": make_class_id(repo_id, f.file_path, c.name),
-                        "name": c.name,
-                        "qualified_name": c.qualified_name,
-                        "kind": "class",
-                        "file_path": f.file_path,
-                        "start_line": c.start_line,
-                        "end_line": c.end_line,
-                        "docstring": c.docstring,
-                    }
-                )
+            symbols.append(
+                {
+                    "id": make_class_id(repo_id, f.file_path, c.name),
+                    "name": c.name,
+                    "qualified_name": c.qualified_name,
+                    "kind": "class",
+                    "file_path": f.file_path,
+                    "start_line": c.start_line,
+                    "end_line": c.end_line,
+                    "docstring": c.docstring,
+                }
+            )
         for fn in f.get_all_functions():
-            if not q_low or q_low in fn.name.lower() or q_low in fn.qualified_name.lower():
-                symbols.append(
-                    {
-                        "id": make_func_id(repo_id, f.file_path, fn.class_name, fn.name),
-                        "name": fn.name,
-                        "qualified_name": fn.qualified_name,
-                        "kind": "method" if fn.is_method else "function",
-                        "file_path": f.file_path,
-                        "start_line": fn.start_line,
-                        "end_line": fn.end_line,
-                        "signature": fn.signature,
-                        "docstring": fn.docstring,
-                        "class_name": fn.class_name,
-                    }
-                )
-    return symbols
+            symbols.append(
+                {
+                    "id": make_func_id(repo_id, f.file_path, fn.class_name, fn.name),
+                    "name": fn.name,
+                    "qualified_name": fn.qualified_name,
+                    "kind": "method" if fn.is_method else "function",
+                    "file_path": f.file_path,
+                    "start_line": fn.start_line,
+                    "end_line": fn.end_line,
+                    "signature": fn.signature,
+                    "docstring": fn.docstring,
+                    "class_name": fn.class_name,
+                }
+            )
+
+    q = query.strip()
+    if not q:
+        return symbols
+
+    fuzzy_hits = fuzzy_rank(q, [s["qualified_name"] for s in symbols], limit=len(symbols))
+    if fuzzy_hits is not None:
+        return [symbols[idx] for idx, _ in fuzzy_hits if 0 <= idx < len(symbols)]
+
+    q_low = q.lower()
+    return [
+        s for s in symbols if q_low in s["name"].lower() or q_low in s["qualified_name"].lower()
+    ]
 
 
 @router.get("/{repo_id}/graph")
@@ -631,6 +643,33 @@ def chat_repository(repo_id: str, req: ChatRequest) -> ChatResponse:
         neo4j.close()
 
 
+@router.get("/{repo_id}/hotspots")
+def get_repository_hotspots(
+    repo_id: str,
+    commits: int = Query(default=50, ge=1, le=500),
+    limit: int = Query(default=10, ge=1, le=100),
+) -> dict[str, Any]:
+    """Returns the most frequently changed Python functions over the last N commits."""
+    store = get_store()
+    repo_info = store.get_repo(repo_id)
+    if not repo_info:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    _ensure_parsed(repo_id)
+    call_graph = store.get_call_graph(repo_id)
+    funcs = list(call_graph[0].values()) if call_graph else []
+    hotspots, commits_analyzed, git_available = get_git_hotspots(
+        repo_info["root_path"],
+        funcs,
+        commit_limit=commits,
+        top_n=limit,
+    )
+    return {
+        "git_available": git_available,
+        "commits_analyzed": commits_analyzed,
+        "hotspots": [h.model_dump() for h in hotspots],
+    }
+
+
 @router.post("/{repo_id}/impact")
 def impact_analysis_repository(repo_id: str, req: ImpactRequest) -> ImpactReport:
     """Runs change impact blast-radius analysis on a function."""
@@ -643,6 +682,10 @@ def impact_analysis_repository(repo_id: str, req: ImpactRequest) -> ImpactReport
     try:
         active_client = neo4j if neo4j.ping() else None
         service = ImpactService(neo4j_client=active_client, store=store)
-        return service.analyze_impact(function_identifier=req.function_name, repo_id=repo_id)
+        return service.analyze_impact(
+            function_identifier=req.function_name,
+            repo_id=repo_id,
+            commit_limit=req.commit_limit,
+        )
     finally:
         neo4j.close()
