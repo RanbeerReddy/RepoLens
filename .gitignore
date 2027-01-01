@@ -54,3 +54,8 @@ logs/
 models/
 .cache/
 
+# Local Blood toolchain & built sidecar binary
+/blood/
+/brain/repolens-brain.exe
+/brain/*.exe
+
