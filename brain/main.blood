@@ -1,0 +1,154 @@
+namespace repolens_brain
+
+pub fn rank_fuzzy(query: str, lines: [str], limit: u64) -> Vec<fuzzy.Ranked> {
+    let matcher = fuzzy.Matcher.new(.Smart)
+    matcher.rank_lines(query, lines, limit, .Fuzzy)
+}
+
+pub fn reverse_blast(
+    node_count: u64,
+    edges: [(graph.NodeId, graph.NodeId)],
+    target_idx: u32,
+    max_depth: u64,
+) -> Vec<(u32, u64)> fails { graph.Error } {
+    let g = graph.CsrDiGraph.from_edges(node_count, edges)?
+    let tree = g.bfs_tree(graph.NodeId { raw: target_idx })?
+    let out: Vec<(u32, u64)> = []
+    for i in 0u64..node_count {
+        let nid = graph.NodeId { raw: i.to_u32() }
+        if tree.distance(nid) is .Some(d) {
+            if d >= 1u64 && d <= max_depth {
+                out.push((i.to_u32(), d))
+            }
+        }
+    }
+    out
+}
+
+priv fn read_stdin_lines() -> Vec<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let raw = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    let text = raw.to_str()?
+    text.lines()
+}
+
+priv fn cmd_fuzzy(args: [str]) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    if args.len() < 3u64 {
+        std.sys.Stdio.eprintln("usage: repolens-brain fuzzy <query> <limit>")
+        return
+    }
+    let query = args[1u64].clone()
+    let limit = std.num.parse_u64(args[2u64])?
+    let lines = read_stdin_lines()?
+    let ranked = rank_fuzzy(query, lines.view_of(), limit)
+    let out = std.bytes.Bytes.with_capacity(ranked.len() * 16u64)
+    for r in ranked {
+        out.push_u64(r.index)
+        out.push_byte('\t')
+        out.push_i64(r.score)
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+priv fn cmd_impact(args: [str]) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, graph.Error } {
+    if args.len() < 4u64 {
+        std.sys.Stdio.eprintln("usage: repolens-brain impact <node_count> <target_idx> <max_depth>")
+        return
+    }
+    let node_count = std.num.parse_u64(args[1u64])?
+    let target_idx = std.num.parse_u64(args[2u64])?.to_u32()
+    let max_depth = std.num.parse_u64(args[3u64])?
+    let lines = read_stdin_lines()?
+    let rev_edges: Vec<(graph.NodeId, graph.NodeId)> = Vec.with_capacity(lines.len())
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let parts = trimmed.split("\t")
+        if parts.len() != 2u64 { continue }
+        let src = std.num.parse_u64(parts[0u64])?.to_u32()
+        let dst = std.num.parse_u64(parts[1u64])?.to_u32()
+        rev_edges.push((graph.NodeId { raw: dst }, graph.NodeId { raw: src }))
+    }
+    let hits = reverse_blast(node_count, rev_edges.view_of(), target_idx, max_depth)?
+    let out = std.bytes.Bytes.with_capacity(hits.len() * 16u64)
+    for (nid, d) in hits {
+        out.push_u64(nid.to_u64())
+        out.push_byte('\t')
+        out.push_u64(d)
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+priv fn cmd_git_log(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, git.Error } {
+    if args.len() < 3u64 {
+        std.sys.Stdio.eprintln("usage: repolens-brain git-log <repo_path> <limit>")
+        return
+    }
+    let repo_path = args[1u64].clone()
+    let limit = std.num.parse_u64(args[2u64])?
+    let repo = git.open(repo_path)?
+    let store = git.object.Store.open(repo)?
+    let head = git.rev.rev_parse(repo, mut store, "HEAD")?
+    let opts = git.rev.WalkOptions { max_count: limit }
+    let walk = git.rev.Walk.new(opts)
+    walk.push(head)
+    let entries = walk.walk(mut store)?
+    let out = std.bytes.Bytes.with_capacity(entries.len() * 64u64)
+    for entry in entries {
+        out.push_str(entry.oid.to_hex())
+        out.push_byte('\t')
+        out.push_i64(entry.commit.committer.timestamp)
+        out.push_byte('\t')
+        out.push_str(entry.commit.summary)
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        std.sys.Stdio.eprintln("usage: repolens-brain <fuzzy|impact|git-log> ...")
+        return 2u8
+    }
+    let cmd = args[0u64].clone()
+    let ok = match cmd {
+        "fuzzy" => {
+            let r: Option<()> = try cmd_fuzzy(args.view_of())
+            r.is_some()
+        }
+        "impact" => {
+            let r: Option<()> = try cmd_impact(args.view_of())
+            r.is_some()
+        }
+        "git-log" => {
+            let r: Option<()> = try cmd_git_log(args.view_of())
+            r.is_some()
+        }
+        _ => {
+            std.sys.Stdio.eprintln("unknown command: ${cmd}")
+            return 2u8
+        }
+    }
+    if ok { 0u8 } else { 1u8 }
+}
+
+test "fuzzy ranks exact match first" {
+    let lines: Vec<str> = ["user_profile", "authenticate_user", "hash_password"]
+    let hits = rank_fuzzy("authuser", lines.view_of(), 5u64)
+    assert hits.len() >= 1u64
+    assert hits[0u64].index == 1u64
+}
+
+test "reverse blast finds direct and indirect callers" {
+    // 0 -> 1 -> 2, reversed: (2, 1), (1, 0)
+    let rev_edges: Vec<(graph.NodeId, graph.NodeId)> = [
+        (graph.NodeId { raw: 2u32 }, graph.NodeId { raw: 1u32 }),
+        (graph.NodeId { raw: 1u32 }, graph.NodeId { raw: 0u32 }),
+    ]
+    let hits = reverse_blast(3u64, rev_edges.view_of(), 2u32, 3u64) ?? []
+    assert hits.len() == 2u64
+    assert hits[0u64].0 == 0u32 && hits[0u64].1 == 2u64
+    assert hits[1u64].0 == 1u32 && hits[1u64].1 == 1u64
+}
