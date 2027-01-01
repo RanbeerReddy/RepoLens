@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -136,7 +137,8 @@ class RepositoryScanner:
         """Walks directory tree filtering out ignored items."""
         scanned: list[ScannedFile] = []
 
-        for current_dir, dirnames, filenames in root.walk():
+        for current_dir_str, dirnames, filenames in os.walk(root):
+            current_dir = Path(current_dir_str)
             # In-place filter out ignored directory names so os.walk does not descend into them
             dirnames[:] = [
                 d
